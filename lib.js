@@ -19,6 +19,11 @@ export function nextDue(task, today = dateKey()) {
   if (!validDate(result)) throw new Error('Следующая дата выходит за допустимый диапазон');
   return result;
 }
+export function isWaiting(task, today = dateKey()) {
+  if (task.status !== 'active' || !task.due || task.activeBeforeDays == null) return false;
+  const remaining = (Date.parse(task.due + 'T00:00:00Z') - Date.parse(today + 'T00:00:00Z')) / 86400000;
+  return remaining > task.activeBeforeDays;
+}
 export function taskInput(input, tags) {
   const title = typeof input.title === 'string' ? input.title.trim() : '';
   if (!title || title.length > 128) throw new Error('Название: от 1 до 128 символов');
@@ -28,5 +33,7 @@ export function taskInput(input, tags) {
   if (!Array.isArray(input.tags) || input.tags.some(id=>!tags.some(tag=>tag.id===id))) throw new Error('Выберите существующие теги');
   const repeat = input.repeat;
   if (repeat && (!Number.isInteger(repeat.every) || repeat.every<1 || repeat.every>365 || !['days','weeks','months'].includes(repeat.unit))) throw new Error('Некорректный интервал повторения');
-  return {title,description:input.description.trim(),due,tags:[...new Set(input.tags)],repeat:repeat ? {every:repeat.every,unit:repeat.unit} : null};
+  const activeBeforeDays = input.activeBeforeDays ?? null;
+  if (activeBeforeDays !== null && (!Number.isSafeInteger(activeBeforeDays) || activeBeforeDays < 0)) throw new Error('Активна за: введите целое неотрицательное число дней');
+  return {title,activeBeforeDays,description:input.description.trim(),due,tags:[...new Set(input.tags)],repeat:repeat ? {every:repeat.every,unit:repeat.unit} : null};
 }

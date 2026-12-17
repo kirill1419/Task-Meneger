@@ -1,0 +1,8 @@
+.preview-profile/
+reference.png
+preview.png
+data/*.tmp
+/data/
+/node_modules/
+/github-pages/
+/ritm-server-*.zip

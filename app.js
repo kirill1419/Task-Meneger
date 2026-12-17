@@ -1,6 +1,8 @@
-import {dateKey} from './lib.js';
+import {dateKey,isWaiting} from './lib.js';
 const $=s=>document.querySelector(s);
-let data={tasks:[],tags:[]},view='active',tagFilter=null,editing=null,descending=false;
+let data={tasks:[],tags:[]},view='active',editing=null,descending=false;
+const selectedTags=new Set();
+const matchesView=(task,status)=>status==='waiting'?isWaiting(task):task.status===status;
 const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const dayNumber=key=>Date.parse(key+'T00:00:00Z')/86400000;
 function linkifyDescription(value){
@@ -35,7 +37,7 @@ function syncCompletions(){
     card.classList.toggle('completion-pending',Boolean(pending));
     const button=card.querySelector('.complete');
     button.textContent=pending?'✓':'';
-    button.disabled=Boolean(pending?.saving);
+    button.disabled=isWaiting(task) || Boolean(pending?.saving);
     button.setAttribute('aria-label',pending?'Отменить завершение задачи':`Завершить: ${task.title}`);
     button.title=pending?'Нажмите ещё раз, чтобы отменить завершение':'';
     card.querySelectorAll('.menu-popup button').forEach(item=>item.disabled=Boolean(pending?.saving));
@@ -66,7 +68,7 @@ function scatterTask(id,kind='complete'){
   layer.append(fragment);document.body.append(layer);setTimeout(()=>layer.remove(),2300);
 }
 function toggleCompletion(task){
-  if(task.status!=='active')return;
+  if(task.status!=='active' || isWaiting(task))return;
   const existing=pendingCompletions.get(task.id);
   if(existing){if(!existing.saving){cancelCompletion(task.id);toast('Завершение отменено');}return;}
   const pending={saving:false,timer:null};
@@ -83,7 +85,7 @@ function toggleCompletion(task){
 let toastTimer;
 function toast(message){$('#toast').textContent=message;$('#toast').classList.add('visible');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('visible'),4000);}
 async function api(url,method,body,beforeRender){const response=await fetch(url,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});const result=await response.json();if(!response.ok)throw new Error(result.error||'Не удалось сохранить');if(beforeRender)beforeRender();data=result;render(Boolean(beforeRender));}
-function navButton(label,status,icon){const count=data.tasks.filter(t=>t.status===status).length;return `<button class="nav-item ${view===status&&!tagFilter?'active':''}" data-view="${status}"><span class="nav-icon">${icon}</span>${label}<span class="count">${count}</span></button>`;}
+function navButton(label,status,icon){const count=data.tasks.filter(t=>matchesView(t,status)).length;return `<button class="nav-item ${view===status&&!selectedTags.size?'active':''}" data-view="${status}"><span class="nav-icon">${icon}</span>${label}<span class="count">${count}</span></button>`;}
 function repeatLabel(repeat){if(!repeat)return '';if(repeat.every===1)return {days:'Каждый день',weeks:'Каждую неделю',months:'Каждый месяц'}[repeat.unit];return `Каждые ${repeat.every} ${{days:'дн.',weeks:'нед.',months:'мес.'}[repeat.unit]}`;}
 function render(animate=false){
   const today=new Date();
@@ -93,22 +95,23 @@ function render(animate=false){
   $('#current-date').innerHTML=`<span class="current-date-value">${escape(dateText)}</span><span class="current-date-weekday">${escape(weekday.charAt(0).toLocaleUpperCase('ru-RU')+weekday.slice(1))}</span>`;
   const previous=animate?new Map([...document.querySelectorAll('#tasks .task')].map(card=>[card.dataset.id,card.getBoundingClientRect()])):null;
   $('#navigation').innerHTML=navButton('Все задачи','active','▢');
-  $('#archive-navigation').innerHTML=navButton('Завершённые','completed','☑')+navButton('Отменённые','cancelled','⊘');
-  $('#tag-navigation').innerHTML=data.tags.length?data.tags.map(tag=>`<button class="nav-item ${tagFilter===tag.id?'active':''}" data-tag="${tag.id}"><span class="dot" style="--dot:${tag.color}"></span><span class="tag-name">${escape(tag.name)}</span><span class="count">${data.tasks.filter(t=>t.status==='active'&&t.tags.includes(tag.id)).length}</span></button>`).join(''):'';
+  $('#archive-navigation').innerHTML=navButton('Неактивные','waiting','◷')+navButton('Завершённые','completed','☑')+navButton('Отменённые','cancelled','⊘');
+  for(const id of selectedTags)if(!data.tags.some(tag=>tag.id===id))selectedTags.delete(id);
+  $('#tag-navigation').innerHTML=data.tags.length?data.tags.map(tag=>`<button class="nav-item ${selectedTags.has(tag.id)?'active':''}" aria-pressed="${selectedTags.has(tag.id)}" data-tag="${tag.id}"><span class="dot" style="--dot:${tag.color}"></span><span class="tag-name">${escape(tag.name)}</span><span class="count">${data.tasks.filter(t=>t.status==='active'&&t.tags.includes(tag.id)).length}</span></button>`).join(''):'';
   const query=$('#search').value.trim().toLocaleLowerCase('ru');
-  let tasks=data.tasks.filter(t=>t.status===view&&(!tagFilter||t.tags.includes(tagFilter))&&(`${t.title} ${t.description} ${t.tags.map(id=>data.tags.find(tag=>tag.id===id)?.name||'').join(' ')}`).toLocaleLowerCase('ru').includes(query));
-  tasks.sort((a,b)=>{let order;switch($('#sort').value){case 'new':order=b.createdAt.localeCompare(a.createdAt);break;case 'title':order=a.title.localeCompare(b.title,'ru');break;default:order=(a.due||'9999-99-99').localeCompare(b.due||'9999-99-99');}return descending?-order:order;});
-  $('#page-title').textContent=tagFilter?data.tags.find(t=>t.id===tagFilter)?.name:({active:'Все задачи',completed:'Завершённые',cancelled:'Отменённые'}[view]);
+  let tasks=data.tasks.filter(t=>matchesView(t,view)&&[...selectedTags].every(id=>t.tags.includes(id))&&(`${t.title} ${t.description} ${t.tags.map(id=>data.tags.find(tag=>tag.id===id)?.name||'').join(' ')}`).toLocaleLowerCase('ru').includes(query));
+  tasks.sort((a,b)=>{const group=Number(isWaiting(a))-Number(isWaiting(b));if(group)return group;let order;switch($('#sort').value){case 'new':order=b.createdAt.localeCompare(a.createdAt);break;case 'title':order=a.title.localeCompare(b.title,'ru');break;default:order=(a.due||'9999-99-99').localeCompare(b.due||'9999-99-99');}return descending?-order:order;});
+  $('#page-title').textContent=selectedTags.size?data.tags.filter(t=>selectedTags.has(t.id)).map(t=>t.name).join(' + '):({active:'Все задачи',waiting:'Неактивные',completed:'Завершённые',cancelled:'Отменённые'}[view]);
   $('#total').textContent=tasks.length;
   $('#tasks').innerHTML=tasks.length?tasks.map(task=>{
     const d=task.due?days(task.due):null;
-    const state=task.status!=='active'?'closed':d!==null&&d<3?'urgent':d!==null&&d<7?'soon':'';
+    const state=task.status!=='active'?'closed':isWaiting(task)?'waiting':d!==null&&d<3?'urgent':d!==null&&d<7?'soon':'';
     let caption='Осталось',label=d===null?'Без срока':d===0?'Сегодня':d<0?`${Math.abs(d)} ${plural(Math.abs(d))}`:`${d} ${plural(d)}`;
     if(d<0)caption='Просрочено на';if(d===null)caption='';if(d===0)caption='Срок сдачи';
     if(task.status!=='active'){caption='Статус';label=task.status==='completed'?'Завершена':'Отменена';}
-    return `<article class="task ${state}" data-id="${task.id}"><button class="complete" data-action="complete" ${task.status!=='active'?'disabled':''} aria-label="Завершить: ${escape(task.title)}">${task.status==='completed'?'✓':task.status==='cancelled'?'−':''}</button><div class="task-content"><h3>${escape(task.title)}</h3>${task.tags.length?`<div class="task-tags">${task.tags.map(id=>{const tag=data.tags.find(t=>t.id===id);return tag?`<span class="tag-pill" style="--tag:${tag.color}">${escape(tag.name)}</span>`:'';}).join('')}</div>`:''}${task.description?`<p class="task-description">${linkifyDescription(task.description)}</p>`:''}</div><div class="deadline"><small>${caption}</small><strong>${label}</strong>${task.due?`<time datetime="${task.due}">до ${shortDate(task.due)}</time>`:''}${task.repeat?`<span class="repeat-badge">↻ &nbsp;${repeatLabel(task.repeat)}</span>`:''}</div><details class="task-menu"><summary aria-label="Действия над задачей">⋮</summary><div class="menu-popup">${task.status==='active'?'<button data-action="edit"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16 12-12 4 4L8 20H4v-4Z M14 6l4 4"/></svg><span>Изменить</span></button><button data-action="copy"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h4"/></svg><span>Копировать</span></button><button class="danger" data-action="cancel"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m7 17 10-10"/></svg><span>Отменить задачу</span></button>':`<button data-action="restore">${task.status==='cancelled'?'Восстановить задачу':'Отменить выполнение'}</button><button class="danger" data-action="delete">Удалить</button>`}</div></details></article>`;
+    return `<article class="task ${state}" data-id="${task.id}"><button class="complete" data-action="complete" ${task.status!=='active'?'disabled':''} aria-label="Завершить: ${escape(task.title)}">${task.status==='completed'?'✓':task.status==='cancelled'?'−':''}</button><div class="task-content"><h3>${escape(task.title)}</h3>${task.tags.length?`<div class="task-tags">${task.tags.map(id=>{const tag=data.tags.find(t=>t.id===id);return tag?`<span class="tag-pill" style="--tag:${tag.color}">${escape(tag.name)}</span>`:'';}).join('')}</div>`:''}${task.description?`<p class="task-description">${linkifyDescription(task.description)}</p>`:''}</div><div class="deadline"><small>${isWaiting(task)?'Пока неактивна':caption}</small><strong>${label}</strong>${task.due?`<time datetime="${task.due}">до ${shortDate(task.due)}</time>`:''}${task.repeat?`<span class="repeat-badge">↻ &nbsp;${repeatLabel(task.repeat)}</span>`:''}</div><details class="task-menu"><summary aria-label="Действия над задачей">⋮</summary><div class="menu-popup">${task.status==='active'?'<button data-action="edit"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16 12-12 4 4L8 20H4v-4Z M14 6l4 4"/></svg><span>Изменить</span></button><button data-action="copy"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h4"/></svg><span>Копировать</span></button><button class="danger" data-action="cancel"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m7 17 10-10"/></svg><span>Отменить задачу</span></button>':`<button data-action="restore">${task.status==='cancelled'?'Восстановить задачу':'Отменить выполнение'}</button><button class="danger" data-action="delete">Удалить</button>`}</div></details></article>`;
   }).join(''):`<div class="empty"><h2>${query?'Ничего не найдено':view==='active'?'Нет активных задач':'Нет задач'}</h2><p>${query?'Попробуйте другое название, описание или тег.':view==='active'?'':''}</p>${view==='active'&&!query?'<button class="primary" id="empty-create">＋ Создать задачу</button>':''}</div>`;
-  if(tagFilter && !data.tags.some(tag=>tag.id===tagFilter)){tagFilter=null;render();return;}
+
   if($('#tags-dialog').open && !tagDrag && !tagOrderSaving)renderManagedTags();
   syncCompletions();
   if(previous && !matchMedia('(prefers-reduced-motion: reduce)').matches){
@@ -129,7 +132,7 @@ function renderStats(){
     const start=new Date(monday);start.setDate(start.getDate()+index*7);
     const end=new Date(start);end.setDate(end.getDate()+6);
     const startKey=dateKey(start),endKey=dateKey(end);
-    const count=data.tasks.filter(task=>task.status==='active'&&task.due&&task.due>=startKey&&task.due<=endKey).length;
+    const count=data.tasks.filter(task=>task.status==='active'&&!isWaiting(task)&&task.due&&task.due>=startKey&&task.due<=endKey).length;
     const format=date=>date.toLocaleDateString('ru-RU',{day:'numeric',month:'short'});
     return {label:['Текущая неделя','Следующая неделя','Через две недели'][index],range:`${format(start)} — ${format(end)}`,count};
   });
@@ -138,7 +141,7 @@ function renderStats(){
 function renderTagPicker(selected = []) {
   $('#tag-picker').innerHTML=data.tags.map(tag=>`<label class="tag-option"><input type="checkbox" name="tags" value="${tag.id}" ${selected.includes(tag.id)?'checked':''}><span class="dot" style="--dot:${tag.color}"></span>${escape(tag.name)}</label>`).join('');
 }
-function openTask(task=null){editing=task?.id||null;const form=$('#task-form');form.reset();$('#task-error').textContent='';$('#form-title').textContent=task?'Редактирование':'Новая задача';form.elements.title.value=task?.title||'';form.elements.description.value=task?.description||'';form.elements.due.value=task?.due||'';form.elements.repeat.value=task?.repeat?(task.repeat.every===1?task.repeat.unit:'custom'):'none';form.elements.every.value=task?.repeat?.every||2;form.elements.unit.value=task?.repeat?.unit||'days';renderTagPicker(task?.tags || (tagFilter ? [tagFilter] : []));updateTaskCounters();syncDurationFromDate();repeatChange();$('#task-dialog').showModal();}
+function openTask(task=null){editing=task?.id||null;const form=$('#task-form');form.reset();$('#task-error').textContent='';$('#form-title').textContent=task?'Редактирование':'Новая задача';form.elements.title.value=task?.title||'';form.elements.description.value=task?.description||'';form.elements.due.value=task?.due||'';form.elements.activeBeforeDays.value=task?.activeBeforeDays??'';form.elements.repeat.value=task?.repeat?(task.repeat.every===1?task.repeat.unit:'custom'):'none';form.elements.every.value=task?.repeat?.every||2;form.elements.unit.value=task?.repeat?.unit||'days';renderTagPicker(task?.tags || [...selectedTags]);updateTaskCounters();syncDurationFromDate();repeatChange();$('#task-dialog').showModal();}
 function updateTaskCounters(){
   const fields=$('#task-form').elements;
   for(const name of ['title','description']){
@@ -274,8 +277,8 @@ $('#managed-tags').onclick=async event=>{
   catch(error){$('#tags-error').textContent=error.message;button.disabled=false;}
 };
 document.querySelectorAll('[data-close]').forEach(button=>button.onclick=()=>button.closest('dialog').close());
-$('#navigation').onclick=$('#archive-navigation').onclick=event=>{const button=event.target.closest('[data-view]');if(button){view=button.dataset.view;tagFilter=null;render();}};
-$('#tag-navigation').onclick=event=>{const button=event.target.closest('[data-tag]');if(button){tagFilter=button.dataset.tag;view='active';render();}};
+$('#navigation').onclick=$('#archive-navigation').onclick=event=>{const button=event.target.closest('[data-view]');if(button){view=button.dataset.view;selectedTags.clear();render();}};
+$('#tag-navigation').onclick=event=>{const button=event.target.closest('[data-tag]');if(button){const id=button.dataset.tag;if(selectedTags.has(id))selectedTags.delete(id);else selectedTags.add(id);view='active';render();}};
 $('#search').oninput=()=>render();$('#sort').onchange=()=>render();$('#direction').onclick=()=>{descending=!descending;$('#direction').textContent=descending?'↑↓':'↓↑';render();};
 const copyingTasks=new Set();
 $('#tasks').onclick=async event=>{
@@ -287,7 +290,7 @@ $('#tasks').onclick=async event=>{
     if(copyingTasks.has(task.id))return;
     copyingTasks.add(task.id);button.disabled=true;
     try{
-      await api('/api/tasks','POST',{title:task.title,description:task.description,due:task.due,tags:[...task.tags],repeat:task.repeat?{...task.repeat}:null});
+      await api('/api/tasks','POST',{title:task.title,description:task.description,due:task.due,activeBeforeDays:task.activeBeforeDays??null,tags:[...task.tags],repeat:task.repeat?{...task.repeat}:null});
       toast('Копия задачи создана');
     }catch(error){toast(error.message);}
     finally{copyingTasks.delete(task.id);button.disabled=false;}
@@ -359,7 +362,7 @@ $('#confirm-cancel-task').onclick=async()=>{
   }
 };
 document.addEventListener('click',event=>document.querySelectorAll('.task-menu[open]').forEach(menu=>{if(!menu.contains(event.target))menu.open=false;}));
-$('#task-form').onsubmit=async event=>{event.preventDefault();const form=event.target,button=form.querySelector('[type=submit]'),fields=form.elements;let repeat=null;if(fields.repeat.value!=='none')repeat={every:fields.repeat.value==='custom'?Number(fields.every.value):1,unit:fields.repeat.value==='custom'?fields.unit.value:fields.repeat.value};button.disabled=true;try{await api(editing?`/api/tasks/${editing}`:'/api/tasks',editing?'PATCH':'POST',{title:fields.title.value,description:fields.description.value,due:fields.due.value||null,repeat,tags:[...form.querySelectorAll('[name=tags]:checked')].map(input=>input.value)});$('#task-dialog').close();toast(editing?'Изменения сохранены':'Задача создана');}catch(error){$('#task-error').textContent=error.message;}finally{button.disabled=false;}};
+$('#task-form').onsubmit=async event=>{event.preventDefault();const form=event.target,button=form.querySelector('[type=submit]'),fields=form.elements;let repeat=null;if(fields.repeat.value!=='none')repeat={every:fields.repeat.value==='custom'?Number(fields.every.value):1,unit:fields.repeat.value==='custom'?fields.unit.value:fields.repeat.value};button.disabled=true;try{await api(editing?`/api/tasks/${editing}`:'/api/tasks',editing?'PATCH':'POST',{title:fields.title.value,description:fields.description.value,due:fields.due.value||null,activeBeforeDays:fields.activeBeforeDays.value===''?null:fields.activeBeforeDays.valueAsNumber,repeat,tags:[...form.querySelectorAll('[name=tags]:checked')].map(input=>input.value)});$('#task-dialog').close();toast(editing?'Изменения сохранены':'Задача создана');}catch(error){$('#task-error').textContent=error.message;}finally{button.disabled=false;}};
 $('#tag-form').onsubmit=async event=>{event.preventDefault();const form=event.target,button=form.querySelector('[type=submit]');button.disabled=true;try{const selected=[...$('#task-form').querySelectorAll('[name=tags]:checked')].map(input=>input.value);
 const previousIds=new Set(data.tags.map(tag=>tag.id));
 await api(editingTag?`/api/tags/${editingTag}`:'/api/tags',editingTag?'PATCH':'POST',{name:form.elements.name.value,color:form.elements.color.value});
@@ -411,7 +414,7 @@ $('#confirm-import').onclick=async()=>{
   for(const id of [...pendingCompletions.keys()])cancelCompletion(id);
   try{
     await api('/api/import','POST',importPayload);
-    view='active';tagFilter=null;$('#search').value='';render();
+    view='active';selectedTags.clear();$('#search').value='';render();
     $('#import-dialog').close();toast('База данных импортирована');
   }catch(error){$('#import-error').textContent=error.message;}
   finally{importBusy=false;$('#import-dialog').querySelectorAll('button').forEach(button=>button.disabled=false);}
