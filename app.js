@@ -1,4 +1,4 @@
-import {dateKey,isWaiting,taskTagIds,resetSubtasks} from './lib.js';
+import {dateKey,isWaiting,daysUntilActivation,taskTagIds,filterTaskByTags,resetSubtasks} from './lib.js';
 const $=s=>document.querySelector(s);
 let data={tasks:[],tags:[]},view='active',editing=null,descending=false;
 const selectedTags=new Set(),excludedTags=new Set();
@@ -29,8 +29,7 @@ function linkifyDescription(value){
   return result+escape(value.slice(offset));
 }
 function days(key){
-  const offset=dayNumber(key)-dayNumber(dateKey());
-  return offset<0?offset:offset+1;
+  return dayNumber(key)-dayNumber(dateKey());
 }
 const plural=n=>n%10===1&&n%100!==11?'день':n%10>=2&&n%10<=4&&(n%100<12||n%100>14)?'дня':'дней';
 const shortDate=key=>new Date(key+'T12:00:00').toLocaleDateString('ru-RU',{day:'numeric',month:'short',year:'numeric'});
@@ -53,9 +52,106 @@ function loadCollapsedTasks(){
   return new Set();
 }
 let collapsedTasks=loadCollapsedTasks();
+const filteredCollapsed=new Set();
+function filteringByTags(){
+  return selectedTags.size>0 || excludedTags.size>0;
+}
+const tileTiming={duration:420,easing:'ease-in-out'};
+function tilePositions(grid){
+  return new Map(Array.from(grid.querySelectorAll(':scope > .task, :scope > .week-divider'),
+    item=>[item,item.getBoundingClientRect()]));
+}
+function moveTiles(grid,before,previousCard){
+  const style=getComputedStyle(grid);
+  const step=parseFloat(style.gridTemplateColumns)+parseFloat(style.columnGap);
+  const bounds=grid.getBoundingClientRect();
+  const originX=bounds.left+grid.clientLeft-grid.scrollLeft;
+  const originY=bounds.top+grid.clientTop-grid.scrollTop;
+  const after=tilePositions(grid);
+  const shift=(x,y)=>({translate:x+'px '+y+'px'});
+  const timing={...tileTiming,id:'tile-move'};
+  for(const [item,old] of before){
+    const current=after.get(item);
+    if(!current)continue;
+    const dx=old.left-current.left,dy=old.top-current.top;
+    if(Math.abs(dx)<1 && Math.abs(dy)<1)continue;
+    let from=shift(dx,dy);
+    if(Math.abs(dy)>1 && Math.abs(dx)>1 && item.classList.contains('task')){
+      // Both visible portions travel one column over the same time interval.
+      const distance=dy<0?step:-step;
+      const outgoing=document.createElement('div');
+      outgoing.className='tile-copy';
+      outgoing.inert=true;
+      outgoing.style.left=(old.left-originX)+'px';
+      outgoing.style.top=(old.top-originY)+'px';
+      outgoing.style.width=old.width+'px';
+      const copy=previousCard.dataset.id===item.dataset.id?previousCard:item.cloneNode(true);
+      copy.removeAttribute('data-id');
+      outgoing.append(copy);
+      grid.append(outgoing);
+      const list=item.querySelector('.subtask-panel ul');
+      if(list)copy.querySelector('.subtask-panel ul').scrollTop=list.scrollTop;
+      const exit=outgoing.animate([shift(0,0),shift(distance,0)],timing);
+      const removeCopy=()=>outgoing.remove();
+      exit.finished.then(removeCopy,removeCopy);
+      from=shift(-distance,0);
+    }
+    item.animate([from,shift(0,0)],timing);
+  }
+}
+function stopTileMoves(grid){
+  for(const animation of grid.getAnimations({subtree:true})){
+    if(animation.id==='tile-move')animation.cancel();
+  }
+  grid.querySelectorAll('.tile-copy').forEach(copy=>copy.remove());
+}
 function setSubtasksOpen(button,open){
+  const card=button.closest('.task');
+  const panel=button.nextElementSibling;
+  const changed=button.getAttribute('aria-expanded')!==String(open);
+  if(!changed)return;
+  stopViewTransition($('#tasks'));
+  const grid=card.closest('.tiles');
+  const animate=grid && !reducedMotion.matches;
+  if(animate){
+    hideTaskTip();
+    stopTileMoves(grid);
+  }
+  const before=animate?tilePositions(grid):null;
+  const previousCard=animate?card.cloneNode(true):null;
   button.setAttribute('aria-expanded',String(open));
-  button.nextElementSibling.inert=!open;
+  panel.inert=!open;
+  card.getAnimations().find(animation=>animation.id==='tile-fold')?.cancel();
+  card.classList.remove('folding','resizing');
+  card.style.removeProperty('--wide-tile');
+  if(!animate)return;
+
+  // Lay out neighbours immediately while the wide card is being clipped.
+  card.classList.toggle('folding',!open);
+  moveTiles(grid,before,previousCard);
+  const timing={...tileTiming,direction:open?'normal':'reverse'};
+  // Keep the content column fixed while the border follows the actual width.
+  const style=getComputedStyle(card);
+  const wide=card.getBoundingClientRect().width;
+  const narrow=(wide-parseFloat(style.getPropertyValue('--tile-gap')))/2;
+  card.style.setProperty('--wide-tile',wide+'px');
+  card.classList.add('resizing');
+  const animation=card.animate([
+    {width:narrow+'px',paddingRight:style.paddingLeft},
+    {width:wide+'px',paddingRight:style.paddingRight}
+  ],{...timing,id:'tile-fold',fill:'forwards'});
+  panel.animate([
+    {opacity:0,transform:'translateX(-12px)'},
+    {opacity:1,transform:'translateX(0)'}
+  ],{...timing,id:'tile-panel'});
+  animation.finished.then(
+    ()=>{
+      card.classList.remove('folding','resizing');
+      card.style.removeProperty('--wide-tile');
+      animation.cancel();
+    },
+    ()=>{} // A second click cancelled this animation.
+  );
 }
 const expandedNotes=new Set();
 const savingChecks=new Set();
@@ -70,11 +166,16 @@ function tagPills(ids){
 function subtaskList(task){
   const items=task.subtasks;
   if(!items?.length)return '';
-  const open=!collapsedTasks.has(task.id);
+  const open=!(filteringByTags()?filteredCollapsed:collapsedTasks).has(task.id);
+  const hidden=task.hiddenUnfinished;
+  const hint='Скрыто фильтром невыполненных подзадач: '+hidden;
   return `<section class="subtasks">
     <button class="subtask-toggle" data-action="fold" aria-expanded="${open}">
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
-      Подзадачи
+      <svg class="subtask-icon" viewBox="0 0 20 20" aria-hidden="true">
+        <path d="m2 5 2 2 3-4M10 5h8M2 12h5v5H2zM10 14.5h8"/>
+      </svg>
+      <span class="subtask-label">Подзадачи</span>
       <span class="subtask-progress" aria-hidden="true"></span>
       <span class="subtask-percent" aria-hidden="true"></span>
       <span class="subtask-count"></span>
@@ -93,7 +194,7 @@ function subtaskList(task){
           ${item.description?`<p class="task-description" ${noteOpen?'':'hidden'}>${linkifyDescription(item.description)}</p>`:''}
         </div>
       </li>`;
-      }).join('')}</ul>
+      }).join('')}${hidden?`<li class="subtask-more" title="${hint}" aria-label="${hint}">…</li>`:''}</ul>
     </div>
   </section>`;
 }
@@ -172,8 +273,10 @@ function syncCompletions(){
     button.textContent=pending?'✓':'';
     const saving=savingChecks.has(task.id);
     button.disabled=isWaiting(task) || saving || Boolean(pending?.saving);
-    card.querySelectorAll('.subtask-check').forEach((check,index)=>{
-      const item=items[index],done=Boolean(pending) || item.done;
+    const itemsById=new Map(items.map(item=>[item.id,item]));
+    card.querySelectorAll('.subtask-check').forEach(check=>{
+      const item=itemsById.get(check.closest('[data-child]').dataset.child);
+      const done=Boolean(pending) || item.done;
       const canCancel=pending?.subtaskId===item.id && !pending.saving;
       check.disabled=isWaiting(task) || saving || (Boolean(pending) && !canCancel);
       check.closest('.subtask-row').classList.toggle('done',done);
@@ -357,6 +460,22 @@ function navButton(label,status){
   return `<button class="nav-item ${view===status&&!selectedTags.size&&!excludedTags.size?'active':''}" data-view="${status}">${icon}${label}<span class="count">${count}</span></button>`;
 }
 function repeatLabel(repeat){if(!repeat)return '';if(repeat.every===1)return {days:'Каждый день',weeks:'Каждую неделю',months:'Каждый месяц'}[repeat.unit];return `Каждые ${repeat.every} ${{days:'дн.',weeks:'нед.',months:'мес.'}[repeat.unit]}`;}
+function deadlineBlock(task,caption,label){
+  const {due,repeat}=task;
+  const date=due?'<time datetime="'+due+'">до '+shortDate(due)+'</time>':'';
+  let badge='';
+  if(repeat){
+    const full=repeatLabel(repeat);
+    const unit={days:'дн.',weeks:'нед.',months:'мес.'}[repeat.unit];
+    badge='<span class="repeat-badge" title="'+full+'"><span class="repeat-full">↻ '+full+'</span><span class="repeat-short">↻ '+repeat.every+' '+unit+'</span></span>';
+  }
+  const wait=daysUntilActivation(task);
+  const activation=wait===1?'Активна завтра':'Активна через '+wait+' дн.';
+  return '<div class="deadline">'+
+    (wait?'<div class="deadline-activation"><small>'+activation+'</small></div>':'')+
+    '<div class="deadline-summary"><small>'+caption+'</small><strong>'+label+'</strong></div>'+
+    (date||badge?'<div class="deadline-details">'+date+badge+'</div>':'')+'</div>';
+}
 function render(animate=false){
   const today=new Date();
   $('#current-date').dateTime=dateKey(today);
@@ -369,19 +488,28 @@ function render(animate=false){
   }
   $('#navigation').innerHTML=navButton('Все задачи','active');
   $('#archive-navigation').innerHTML=navButton('Бессрочные','undated')+navButton('Неактивные','waiting')+navButton('Завершённые','completed')+navButton('Отменённые','cancelled');
-  const tagsByTask=new Map(data.tasks.map(task=>[task,taskTagIds(task)]));
+  const activeTagCounts=new Map();
+  for(const task of data.tasks){
+    if(task.status!=='active')continue;
+    const pending=task.subtasks?.filter(item=>!item.done);
+    if(task.subtasks?.length && !pending.length)continue;
+    for(const id of taskTagIds({...task,subtasks:pending})){
+      activeTagCounts.set(id,(activeTagCounts.get(id)??0)+1);
+    }
+  }
   $('#tag-navigation').innerHTML=data.tags.map(tag=>{
     const included=selectedTags.has(tag.id),excluded=excludedTags.has(tag.id);
-    const count=data.tasks.filter(t=>t.status==='active'&&tagsByTask.get(t).includes(tag.id)).length;
+    const count=activeTagCounts.get(tag.id)??0;
     const hint=excluded?'Клик — снять исключение':'Alt + клик — исключить тег';
     return `<button class="nav-item ${excluded?'excluded':included?'active':''}" aria-pressed="${included||excluded}" title="${hint}" data-tag="${tag.id}"><span class="dot" style="--dot:${tag.color}"></span><span class="tag-name">${excluded?'[-] ':included?'[+] ':''}${escape(tag.name)}</span><span class="count">${count}</span></button>`;
   }).join('');
   const required=[...selectedTags];
   const query=$('#search').value.trim().toLocaleLowerCase('ru');
-  let tasks=data.tasks.filter(t=>{
-    const tags=tagsByTask.get(t);
-    if(!matchesView(t,view) || !required.every(id=>tags.includes(id)) || tags.some(id=>excludedTags.has(id)))return false;
-    if(!query)return true;
+  let tasks=data.tasks.filter(t=>matchesView(t,view))
+    .map(t=>filterTaskByTags(t,required,excludedTags))
+    .filter(Boolean);
+  if(query)tasks=tasks.filter(t=>{
+    const tags=taskTagIds(t);
     const text=[t.title,t.description,...tags.map(id=>data.tags.find(tag=>tag.id===id)?.name),
       ...(t.subtasks??[]).flatMap(item=>[item.title,item.description])];
     return text.join(' ').toLocaleLowerCase('ru').includes(query);
@@ -404,18 +532,32 @@ function render(animate=false){
   $('#page-title').textContent=[title,...excludedNames].join(' ');
   $('#total').textContent=tasks.length;
   let previousMonday=null;
+  hideTaskTip();
+  stopViewTransition($('#tasks'));
+  tagObserver.disconnect();
   $('#tasks').innerHTML=tasks.length?tasks.map(task=>{
     const monday=sortBy==='due' && task.due?weekMonday(task.due):null;
     const divider=monday && previousMonday && monday.getTime()!==previousMonday.getTime()?weekDivider(monday):'';
     previousMonday=monday;
     const d=task.due?days(task.due):null;
     const state=task.status!=='active'?'closed':isWaiting(task)?'waiting':d!==null&&d<3?'urgent':d!==null&&d<7?'soon':'';
-    let caption='Осталось',label=d===null?'Без срока':d===1?'Сегодня':d<0?`${Math.abs(d)} ${plural(Math.abs(d))}`:`${d} ${plural(d)}`;
-    if(d<0)caption='Просрочено на';if(d===null)caption='';if(d===1)caption='Срок сдачи';
+    let caption='',label='Без срока';
+    if(d===0){
+      caption='Срок сдачи';
+      label='Сегодня';
+    }else if(d===-1){
+      caption='Просрочено';
+      label='Вчера';
+    }else if(d!==null){
+      const count=Math.abs(d),unit=plural(count);
+      caption=d<0?'Просрочено на':unit==='день'?'Остался':'Осталось';
+      label=count+' '+unit;
+    }
     if(task.status!=='active'){caption='Статус';label=task.status==='completed'?'Завершена':'Отменена';}
-    return divider+`<article class="task ${state}" data-id="${task.id}"><button class="complete" data-action="complete" ${task.status!=='active'?'disabled':''} aria-label="Завершить: ${escape(task.title)}">${task.status==='completed'?'✓':task.status==='cancelled'?'−':''}</button><div class="task-content"><h3>${escape(task.title)}</h3>${tagsByTask.get(task).length?`<div class="task-tags">${tagPills(tagsByTask.get(task))}</div>`:''}${task.description?`<p class="task-description">${linkifyDescription(task.description)}</p>`:''}</div><div class="deadline"><small>${isWaiting(task)?'Пока неактивна':caption}</small><strong>${label}</strong>${task.due?`<time datetime="${task.due}">до ${shortDate(task.due)}</time>`:''}${task.repeat?`<span class="repeat-badge">↻ &nbsp;${repeatLabel(task.repeat)}</span>`:''}</div><details class="task-menu"><summary aria-label="Действия над задачей">⋮</summary><div class="menu-popup">${task.status==='active'?'<button data-action="edit"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16 12-12 4 4L8 20H4v-4Z M14 6l4 4"/></svg><span>Изменить</span></button><button data-action="copy"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h4"/></svg><span>Копировать</span></button><button class="danger" data-action="cancel"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m7 17 10-10"/></svg><span>Отменить задачу</span></button>':`<button data-action="restore">${task.status==='cancelled'?'Восстановить задачу':'Отменить выполнение'}</button><button class="danger" data-action="delete">Удалить</button>`}</div></details>${subtaskList(task)}</article>`;
+    return divider+`<article class="task ${state}" data-id="${task.id}"><button class="complete" data-action="complete" ${task.status!=='active'?'disabled':''} aria-label="Завершить: ${escape(task.title)}">${task.status==='completed'?'✓':task.status==='cancelled'?'−':''}</button><div class="task-content"><h3>${escape(task.title)}</h3>${task.tags.length?`<div class="task-tags">${tagPills(task.tags)}</div>`:''}${task.description?`<div class="description-space"><p class="task-description">${linkifyDescription(task.description)}</p></div>`:''}</div>${deadlineBlock(task,caption,label)}<details class="task-menu"><summary aria-label="Действия над задачей">⋮</summary><div class="menu-popup">${task.status==='active'?'<button data-action="edit"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16 12-12 4 4L8 20H4v-4Z M14 6l4 4"/></svg><span>Изменить</span></button><button data-action="copy"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h4"/></svg><span>Копировать</span></button><button class="danger" data-action="cancel"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m7 17 10-10"/></svg><span>Отменить задачу</span></button>':`<button data-action="restore">${task.status==='cancelled'?'Восстановить задачу':'Отменить выполнение'}</button><button class="danger" data-action="delete">Удалить</button>`}</div></details>${subtaskList(task)}</article>`;
   }).join(''):`<div class="empty"><h2>${query?'Ничего не найдено':view==='active'?'Нет активных задач':'Нет задач'}</h2><p>${query?'Попробуйте другое название, описание или тег.':view==='active'?'':''}</p>${view==='active'&&!query?'<button class="primary" id="empty-create">＋ Создать задачу</button>':''}</div>`;
 
+  observeTileTags();
   if($('#tags-dialog').open && !tagDrag && !tagOrderSaving)renderManagedTags();
   syncCompletions();
   for(const [id,state] of progressByTask){
@@ -586,10 +728,7 @@ function syncDateFromDuration(){
   input.setCustomValidity('');
   if(input.value==='' && !input.validity.badInput){fields.due.value='';return;}
   const count=input.valueAsNumber;
-  if(count===0){
-    fields.due.value='';input.setCustomValidity('Для срока сегодня укажите 1 день');return;
-  }
-  const targetDay=dayNumber(dateKey())+(count>0?count-1:count);
+  const targetDay=dayNumber(dateKey())+count;
   if(!Number.isInteger(count) || targetDay<dayNumber('1900-01-01') || targetDay>dayNumber('9999-12-31')){
     fields.due.value='';input.setCustomValidity('Введите целое число дней с датой от 01.01.1900 до 31.12.9999');return;
   }
@@ -702,12 +841,59 @@ $('#managed-tags').onclick=async event=>{
   catch(error){$('#tags-error').textContent=error.message;button.disabled=false;}
 };
 document.querySelectorAll('[data-close]').forEach(button=>button.onclick=()=>button.closest('dialog').close());
+function animateResults(grid,previous){
+  const bounds=grid.getBoundingClientRect();
+  const originX=bounds.left+grid.clientLeft-grid.scrollLeft;
+  const originY=bounds.top+grid.clientTop-grid.scrollTop;
+  const after=tilePositions(grid);
+  const timing={id:'task-result',duration:420,easing:'cubic-bezier(.22,.75,.22,1)'};
+  for(const [card,rect] of after){
+    const id=card.dataset.id;
+    if(!id)continue;
+    const old=previous.get(id);
+    previous.delete(id);
+    if(!old){
+      card.animate([{opacity:0,translate:'0 8px'},{opacity:1,translate:'0 0'}],timing);
+      continue;
+    }
+    const dx=old.rect.left-rect.left,dy=old.rect.top-rect.top;
+    if(dx || dy || old.opacity!=='1'){
+      card.animate([{translate:dx+'px '+dy+'px',opacity:old.opacity},{translate:'0 0',opacity:1}],timing);
+    }
+  }
+  // Reuse removed elements outside the grid flow until their exit finishes.
+  for(const {card,rect,opacity} of previous.values()){
+    if(rect.bottom<Math.max(0,bounds.top) || rect.top>innerHeight)continue;
+    const layer=document.createElement('div');
+    layer.className='result-exit';
+    layer.inert=true;
+    layer.setAttribute('aria-hidden','true');
+    Object.assign(layer.style,{
+      left:rect.left-originX+'px',top:rect.top-originY+'px',
+      width:rect.width+'px',height:rect.height+'px'
+    });
+    card.removeAttribute('data-id');
+    layer.append(card);
+    grid.append(layer);
+    const exit=layer.animate([{opacity,scale:1},{opacity:0,scale:.97}],{...timing,duration:210,easing:'ease-out',fill:'forwards'});
+    const remove=()=>layer.remove();
+    exit.finished.then(remove,remove);
+  }
+}
 function renderResults(){
+  const grid=$('#tasks');
+  const previous=new Map();
+  if(!reducedMotion.matches){
+    for(const card of grid.querySelectorAll(':scope > .task')){
+      previous.set(card.dataset.id,{card,rect:card.getBoundingClientRect(),opacity:getComputedStyle(card).opacity});
+    }
+  }
   render();
-  $('#tasks').scrollTop=0;
+  grid.scrollTop=0;
   // On narrow layouts the document scrolls past the navigation before the toolbar sticks.
   const top=$('main').getBoundingClientRect().top;
   if(top<0)window.scrollBy(0,top);
+  if(!reducedMotion.matches)animateResults(grid,previous);
 }
 const completionSort=new Option('По дате завершения','completed');
 let previousSort;
@@ -743,6 +929,7 @@ $('#tag-navigation').onclick=event=>{
   const button=event.target.closest('[data-tag]');
   if(!button)return;
   const id=button.dataset.tag;
+  filteredCollapsed.clear();
   if(excludedTags.has(id)){
     excludedTags.delete(id);
   }else if(event.altKey){
@@ -758,6 +945,524 @@ $('#tag-navigation').onclick=event=>{
 };
 $('#search').oninput=renderResults;
 $('#sort').onchange=renderResults;
+// Read and write in batches so fitting tags does not reflow the grid per card.
+const fittedWidths=new WeakMap();
+function fitTileTags(rows){
+  const changed=[];
+  for(const row of rows){
+    const width=row.getBoundingClientRect().width;
+    if(!width || fittedWidths.get(row)===width)continue;
+    if(row.closest('.task').getAnimations().some(a=>a.id==='task-layout'))continue;
+    fittedWidths.set(row,width);
+    changed.push(row);
+  }
+  for(const row of changed){
+    row.classList.remove('tags-fitted');
+    row.querySelectorAll('.tag-overflow').forEach(tag=>tag.classList.remove('tag-overflow'));
+  }
+  const overflow=changed.filter(row=>row.scrollHeight>row.clientHeight);
+  for(const row of overflow){
+    let counter=row.querySelector('.tag-more');
+    if(!counter){
+      counter=document.createElement('span');
+      counter.className='tag-more';
+      row.append(counter);
+    }
+    counter.textContent='+'+(row.childElementCount-2);
+    row.classList.add('measuring-tags');
+  }
+  const plans=overflow.map(row=>{
+    const tags=Array.from(row.querySelectorAll('.tag-pill'));
+    const counter=row.lastElementChild;
+    const gap=parseFloat(getComputedStyle(row).columnGap);
+    const limit=row.getBoundingClientRect().right-counter.getBoundingClientRect().width-gap;
+    const first=tags[0].offsetTop;
+    const index=tags.findIndex(tag=>tag.offsetTop!==first || tag.getBoundingClientRect().right>limit);
+    return {row,tags,counter,visible:Math.max(1,index)};
+  });
+  for(const {row,tags,counter,visible} of plans){
+    for(const tag of tags.slice(visible))tag.classList.add('tag-overflow');
+    counter.textContent='+'+(tags.length-visible);
+    row.classList.remove('measuring-tags');
+    row.classList.add('tags-fitted');
+  }
+}
+const tagObserver=new ResizeObserver(entries=>{
+  fitTileTags(entries.map(entry=>entry.target).filter(row=>row.closest('.tiles')));
+});
+const nearbyTags=new IntersectionObserver(entries=>{
+  for(const {target,isIntersecting} of entries){
+    if(isIntersecting)tagObserver.observe(target);
+    else tagObserver.unobserve(target);
+  }
+},{rootMargin:'300px'});
+function observeTileTags(){
+  tagObserver.disconnect();
+  nearbyTags.disconnect();
+  for(const row of document.querySelectorAll('#tasks.tiles .task-tags'))nearbyTags.observe(row);
+}
+
+const taskTip=document.createElement('div');
+taskTip.id='task-tip';
+taskTip.setAttribute('role','tooltip');
+taskTip.popover='manual';
+document.body.append(taskTip);
+let tipOwner,tipTimer;
+function hideTaskTip(){
+  clearTimeout(tipTimer);
+  tipOwner?.removeAttribute('aria-describedby');
+  tipOwner=null;
+  if(taskTip.matches(':popover-open'))taskTip.hidePopover();
+}
+function scheduleHide(){
+  clearTimeout(tipTimer);
+  tipTimer=setTimeout(hideTaskTip,180);
+}
+taskTip.onpointerenter=()=>clearTimeout(tipTimer);
+taskTip.onpointerleave=scheduleHide;
+$('#tasks').addEventListener('pointerover',event=>{
+  const text=event.target.closest('.tiles .task-content h3, .tiles .description-space p, .tiles .task-tags');
+  if(!text || event.pointerType==='touch')return;
+  if(text===tipOwner){clearTimeout(tipTimer);return;}
+  hideTaskTip();
+  const tags=text.classList.contains('task-tags')?Array.from(text.querySelectorAll('.tag-pill')):null;
+  const clipped=text.scrollHeight>text.clientHeight || text.clientHeight>text.parentElement.clientHeight;
+  if(!clipped && !tags?.some(tag=>tag.classList.contains('tag-overflow') || tag.scrollWidth>tag.clientWidth))return;
+  tipOwner=text;
+  text.setAttribute('aria-describedby',taskTip.id);
+  const heading=document.createElement('strong');
+  if(tags){
+    heading.textContent='Теги · '+tags.length;
+    taskTip.replaceChildren(heading,...tags.map(tag=>tag.cloneNode(true)));
+  }else{
+    heading.textContent=text.matches('h3')?'Название задачи':'Описание задачи';
+    const content=document.createElement('span');
+    content.className='tip-text';
+    content.textContent=text.textContent;
+    taskTip.replaceChildren(heading,content);
+  }
+  taskTip.showPopover();
+  const rect=text.getBoundingClientRect();
+  const width=taskTip.offsetWidth,height=taskTip.offsetHeight;
+  const right=rect.right+8,left=rect.left-width-8;
+  const beside=right+width<=innerWidth-12 || left>=12;
+  const x=beside?(right+width<=innerWidth-12?right:left):rect.left;
+  const y=beside?rect.top:(rect.bottom+height+8<=innerHeight?rect.bottom+4:rect.top-height-4);
+  taskTip.style.left=Math.max(12,Math.min(x,innerWidth-width-12))+'px';
+  taskTip.style.top=Math.max(12,Math.min(y,innerHeight-height-12))+'px';
+});
+$('#tasks').addEventListener('pointerout',event=>{
+  if(tipOwner?.contains(event.target) && !tipOwner.contains(event.relatedTarget))scheduleHide();
+});
+window.addEventListener('resize',hideTaskTip);
+window.addEventListener('scroll',event=>{
+  if(tipOwner && event.target!==taskTip)hideTaskTip();
+},true);
+document.addEventListener('keydown',event=>{if(event.key==='Escape')hideTaskTip();});
+const viewButton=$('#task-view');
+function setTaskView(tiles){
+  hideTaskTip();
+  if(!tiles){
+    const grid=$('#tasks');
+    stopTileMoves(grid);
+    for(const animation of grid.getAnimations({subtree:true})){
+      if(animation.id==='tile-fold' || animation.id==='tile-panel')animation.finish();
+    }
+  }
+  $('#tasks').classList.toggle('tiles',tiles);
+  observeTileTags();
+  viewButton.classList.toggle('show-list',tiles);
+  viewButton.title=tiles?'Показать списком':'Показать плиткой';
+  viewButton.setAttribute('aria-label',viewButton.title);
+}
+try{setTaskView(localStorage.getItem('tasks-view')==='tiles');}catch{}
+const wordRestorers=new Set();
+function restoreWords(){
+  for(const restore of wordRestorers)restore();
+}
+function stopViewTransition(grid){
+  restoreWords();
+  grid.querySelectorAll('.result-exit').forEach(layer=>layer.remove());
+  for(const animation of grid.getAnimations({subtree:true})){
+    if(animation.id==='task-layout' || animation.id==='task-result')animation.cancel();
+  }
+}
+// Measure each part relative to the box it will move inside.
+function taskLayout(grid){
+  const cards=tilePositions(grid);
+  const parts=new Map();
+  const labels=new Map();
+  const textBlocks=new Map();
+  const tags=new Map();
+  const bounds=grid.getBoundingClientRect();
+  const top=Math.max(0,bounds.top)-120,bottom=Math.min(innerHeight,bounds.bottom)+120;
+  const visible=new Set();
+  for(const [card,box] of cards){
+    if(box.bottom>=top && box.top<=bottom)visible.add(card);
+  }
+  if(grid.classList.contains('tiles')){
+    fitTileTags(Array.from(visible,card=>card.querySelector('.task-tags')).filter(Boolean));
+  }
+  function measure(parent,box,selector){
+    const left=box.left+parent.clientLeft,top=box.top+parent.clientTop;
+    for(const element of parent.querySelectorAll(selector)){
+      const rect=element.getBoundingClientRect();
+      if(!rect.width || !rect.height)continue;
+      const style=getComputedStyle(element);
+      parts.set(element,{
+        position:'absolute',margin:'0px',right:'auto',bottom:'auto',
+        left:(rect.left-left)+'px',top:(rect.top-top)+'px',
+        width:rect.width+'px',height:rect.height+'px',
+        fontSize:style.fontSize,lineHeight:style.lineHeight,padding:style.padding,
+        minWidth:'0',minHeight:'0',maxHeight:'none',maxWidth:'none',
+        borderTopWidth:style.borderTopWidth,borderLeftWidth:style.borderLeftWidth,
+        borderTopStyle:'solid',borderLeftStyle:'solid',
+        borderTopColor:style.borderTopColor,borderLeftColor:style.borderLeftColor
+      });
+      if(element.matches('h3,.description-space,.subtask-name,.subtask-body .task-description')){
+        const text=element.matches('.description-space')?element.firstElementChild:element;
+        textBlocks.set(element,measureLines(text,rect));
+      }
+      if(element.matches('.subtask-panel:not([inert])')){
+        parts.get(element).overflow='clip';
+        measure(element,rect,'.subtask-check,.subtask-body > *,.subtask-more');
+      }
+      if(element.matches('.subtask-body .tag-pill')){
+        Object.assign(parts.get(element),{whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'});
+      }
+      if(element.matches('.deadline small,.deadline strong,.deadline time,.subtask-count,.subtask-percent')){
+        parts.get(element).whiteSpace='nowrap';
+      }
+      if(element.matches('.repeat-badge,.subtask-toggle')){
+        for(const label of element.querySelectorAll('.repeat-full,.repeat-short,.subtask-label,.subtask-icon')){
+          labels.set(label,getComputedStyle(label).opacity);
+        }
+      }
+      if(element.matches('.task-tags')){
+        const pills=new Map();
+        for(const tag of element.children){
+          const box=tag.getBoundingClientRect();
+          if(!box.width)continue;
+          const style=getComputedStyle(tag);
+          pills.set(tag,{
+            left:box.left-rect.left,top:box.top-rect.top,width:box.width,height:box.height,
+            fontSize:style.fontSize,padding:style.padding,opacity:style.opacity
+          });
+        }
+        tags.set(element,pills);
+        parts.get(element).overflow='visible';
+      }
+      if(element.matches('h3,.description-space'))parts.get(element).overflow='clip';
+      if(element.matches('.deadline'))measure(element,rect,':scope > div > *');
+      if(element.matches('.subtasks'))measure(element,rect,':scope > *');
+      if(element.matches('.subtask-toggle')){
+        measure(element,rect,':scope > :is(.subtask-progress,.subtask-percent,.subtask-count)');
+      }
+    }
+  }
+  for(const [card,box] of cards){
+    if(visible.has(card) && card.classList.contains('task')){
+      measure(card,box,':scope > .complete, :scope > .task-content > *, :scope > .deadline, :scope > .task-menu, :scope > .subtasks');
+    }
+  }
+  return {cards,parts,labels,tags,visible,textBlocks};
+}
+
+function animateTags(row,from,to,timing){
+  const counter=row.querySelector('.tag-more');
+  const anchor=to.get(counter)??from.get(counter);
+  for(const tag of new Set([...from.keys(),...to.keys()])){
+    const start=from.get(tag),end=to.get(tag);
+    const box=end??start;
+    const hidden=anchor && tag!==counter
+      ?{...box,left:anchor.left,top:anchor.top,opacity:0}
+      :{...box,opacity:0};
+    const frame=({left,top,width,height,fontSize,padding,opacity})=>({
+      display:tag===counter?'flex':'block',position:'absolute',left:left+'px',top:top+'px',
+      width:width+'px',height:height+'px',fontSize,padding,opacity,
+      maxWidth:'none',overflow:'hidden',whiteSpace:'nowrap'
+    });
+    const first=frame(start??hidden),last=frame(end??hidden);
+    if(!start)tag.animate([first,{...first,offset:.3},last],timing);
+    else if(!end)tag.animate([first,{...last,offset:.7},last],timing);
+    else tag.animate([first,last],timing);
+  }
+}
+// Read the actual browser line breaks, including breaks inside long words.
+// Offsets refer to the same text in both layouts, even across inline links.
+function measureLines(text,box){
+  const style=getComputedStyle(text);
+  const height=parseFloat(style.lineHeight);
+  const size=parseFloat(style.fontSize);
+  const lines=[],nodes=[];
+  const clamped=style.webkitLineClamp!=='none' && text.scrollHeight>text.clientHeight+1;
+  const lastLine=Math.round(text.getBoundingClientRect().height/height)-1;
+  const walker=document.createTreeWalker(text,NodeFilter.SHOW_TEXT);
+  const range=document.createRange();
+  const limit=Math.min(box.bottom,text.getBoundingClientRect().bottom);
+  let length=0;
+  for(let node=walker.nextNode();node;node=walker.nextNode()){
+    const data=node.data,css=getComputedStyle(node.parentElement);
+    const base=length;
+    length+=data.length;
+    nodes.push({node,base,color:css.color,decoration:css.textDecorationLine});
+    const bounds=(start,end)=>{
+      range.setStart(node,start);
+      range.setEnd(node,end);
+      return range.getClientRects();
+    };
+    let start=0;
+    while(start<data.length){
+      const first=bounds(start,start+1)[0];
+      if(!first || first.top>=limit)break;
+      const i=Math.max(0,Math.floor((first.top+first.height/2-box.top)/height));
+      const line=lines[i]??={start:base+start,end:base+start,width:0};
+      // Binary search only when a text node spans multiple visual lines.
+      let lo=start+1,hi=data.length;
+      while(lo<hi){
+        const mid=Math.ceil((lo+hi)/2);
+        const last=bounds(mid-1,mid)[0];
+        if(last && Math.abs(last.top-first.top)<1)lo=mid;
+        else hi=mid-1;
+      }
+      const rects=Array.from(bounds(start,lo)).filter(r=>Math.abs(r.top-first.top)<1);
+      const right=Math.max(first.right,...rects.map(r=>r.right))-box.left;
+      // Reserve the ellipsis before motion begins and never show half a glyph.
+      let visible=lo,width=right;
+      if(clamped && i===lastLine && right>box.width-size){
+        const edge=box.right-size;
+        let left=start,rightIndex=lo;
+        while(left<rightIndex){
+          const mid=Math.ceil((left+rightIndex)/2);
+          const glyph=bounds(mid-1,mid)[0];
+          if(glyph && glyph.right<=edge)left=mid;
+          else rightIndex=mid-1;
+        }
+        visible=left;
+        width=visible>start?bounds(visible-1,visible)[0].right-box.left:0;
+      }
+      line.end=base+visible;
+      line.width=Math.max(line.width,width);
+      if(visible<lo)break;
+      start=lo;
+    }
+  }
+  const last=lines.at(-1);
+  if(last && clamped)last.dots=true;
+  return {lines,nodes,height,size,width:box.width};
+}
+
+// A line moves as a single strip. Its two sides meet at the first character
+// shared by both layouts, so incoming text never travels across another word.
+function lineFragment(layout,start,end){
+  const span=document.createElement('span');
+  for(const {node,base,color,decoration} of layout.nodes){
+    const a=Math.max(0,start-base),b=Math.min(node.length,end-base);
+    if(b<=a)continue;
+    const run=document.createElement('span');
+    run.textContent=node.data.slice(a,b).replace(/[\r\n]/g,'');
+    run.style.color=color;
+    run.style.textDecorationLine=decoration;
+    span.append(run);
+  }
+  return span;
+}
+function animateTextBlock(part,from,to,start,end,timing,toList){
+  const frame=box=>({
+    ...box,display:'block',overflowX:'clip',overflowY:end.lines.length>start.lines.length?'clip':'visible'
+  });
+  const motion=part.animate([frame(from),frame(to)],timing);
+  if(!start.lines.length || !end.lines.length)return;
+  const layer=document.createElement('span');
+  layer.className='moving-lines';
+  const narrowing=parseFloat(to.width)<parseFloat(from.width);
+  for(let i=0;i<Math.max(start.lines.length,end.lines.length);i++){
+    const a=start.lines[i],b=end.lines[i];
+    if(!a && !b)continue;
+    const row=document.createElement('span');
+    row.className='moving-line';
+    const strip=document.createElement('span');
+    strip.className='line-strip';
+    const forward=a && b
+      ? b.start<a.start || (b.start===a.start && b.end<a.end)
+      : narrowing;
+    const early=forward?b:a,late=forward?a:b;
+    const layout=forward?end:start;
+    const split=late?.start??early.end;
+    const sameStart=a && b && a.start===b.start;
+    if(sameStart){
+      // Keep all shared words and the outgoing tail in the same inline flow.
+      strip.append(lineFragment(layout,split,Math.max(a.end,b.end)));
+    }else{
+      if(early){
+        const prefix=lineFragment(layout,early.start,Math.min(split,early.end));
+        prefix.className='line-prefix';
+        if(late && early.end<=split)prefix.style.paddingRight='.35em';
+        strip.append(prefix);
+      }
+      if(late)strip.append(lineFragment(layout,split,Math.max(late.end,early?.end??0)));
+    }
+    row.append(strip);
+    layer.append(row);
+    const lineFrame=(metrics,line)=>({
+      top:i*metrics.height+'px',height:metrics.height+'px',
+      lineHeight:metrics.height+'px',fontSize:metrics.size+'px',
+      width:(line?.width??0)+'px'
+    });
+    // Only the horizontal exit is faster. Keep its original line height as the card moves.
+    const leaving=toList && a && !b;
+    const slide=leaving
+      ? {id:timing.id,duration:110,easing:'ease-out',fill:'forwards'}
+      : timing;
+    row.animate([lineFrame(start,a),leaving?{...lineFrame(start,a),width:'0px'}:lineFrame(end,b)],slide);
+    if(sameStart){
+      if(a.end!==b.end){
+        // Move the entire row together as the changing clip edge wraps it.
+        const shift=Math.min(20,Math.min(a.width,b.width)*.15);
+        const offset=forward ? 0.72 : 0.28;
+        strip.animate([
+          {translate:'0 0',easing:'ease-in-out'},
+          {translate:shift+'px 0',offset,easing:'ease-in-out'},
+          {translate:'0 0'}
+        ],timing);
+      }
+    }else{
+      const positions=early?['-100%','0px']:['0px',late.width+'px'];
+      if(!forward)positions.reverse();
+      strip.animate(positions.map(left=>({translate:left+' 0'})),slide);
+    }
+    if(a?.dots || b?.dots){
+      const dots=document.createElement('span');
+      dots.className='line-dots';
+      dots.textContent='…';
+      layer.append(dots);
+      const dotFrame=(metrics,line)=>({
+        top:i*metrics.height+'px',lineHeight:metrics.height+'px',fontSize:metrics.size+'px',
+        left:Math.min(line?.width??0,metrics.width-metrics.size)+'px'
+      });
+      const first=dotFrame(start,a),last=leaving?{...first,left:'0px'}:dotFrame(end,b);
+      dots.animate([{...first,opacity:a?.dots?1:0},{...last,opacity:b?.dots?1:0}],slide);
+    }
+  }
+  const original=Array.from(part.childNodes);
+  part.replaceChildren(layer);
+  const restore=()=>{
+    if(layer.parentNode===part)part.replaceChildren(...original);
+    wordRestorers.delete(restore);
+  };
+  wordRestorers.add(restore);
+  motion.finished.then(restore,restore);
+}
+function animateTaskLayout(grid,before){
+  const after=taskLayout(grid);
+  const toList=!grid.classList.contains('tiles');
+  const timing={
+    id:'task-layout',duration:440,
+    easing:toList?'cubic-bezier(.48,.08,.28,1)':'cubic-bezier(.22,.75,.22,1)'
+  };
+  for(const [part,to] of after.parts){
+    const from=before.parts.get(part);
+    if(!from){
+      if(part.matches('.deadline-summary small') && part.closest('.waiting')){
+        part.animate([{...to,opacity:0},{...to,opacity:1}],timing);
+      }
+      continue;
+    }
+    if(before.textBlocks.has(part) && after.textBlocks.has(part)){
+      animateTextBlock(part,from,to,before.textBlocks.get(part),after.textBlocks.get(part),timing,toList);
+    }else part.animate([from,to],timing);
+  }
+  for(const [part,from] of before.parts){
+    if(!after.parts.has(part) && part.matches('.waiting .deadline-summary small')){
+      part.animate([{...from,display:'block',opacity:1},{...from,display:'block',opacity:0}],timing);
+    }
+  }
+  for(const [row,pills] of after.tags){
+    if(before.tags.has(row))animateTags(row,before.tags.get(row),pills,timing);
+  }
+  // Crossfade the alternate labels while their parent is moving.
+  for(const [label,opacity] of after.labels){
+    const from=before.labels.get(label);
+    if(from===undefined || from===opacity)continue;
+    const frame=value=>({opacity:value,visibility:'visible',position:'absolute'});
+    label.animate([frame(from),frame(opacity)],{...timing,easing:'cubic-bezier(.35,0,.2,1)'});
+  }
+  for(const [card,rect] of after.cards){
+    if(!before.visible.has(card) && !after.visible.has(card))continue;
+    const from=before.cards.get(card);
+    if(!from)continue;
+    const dx=from.left-rect.left,dy=from.top-rect.top;
+    if(card.classList.contains('week-divider')){
+      card.animate([{translate:dx+'px '+dy+'px'},{translate:'0 0'}],timing);
+      continue;
+    }
+    // Reserve the final grid footprint without rounding every row in the list.
+    const frame=(box,x,y)=>({
+      translate:x+'px '+y+'px',width:box.width+'px',height:box.height+'px',
+      marginRight:rect.width-box.width+'px',marginBottom:rect.height-box.height+'px',
+      overflow:'clip',minWidth:'0',minHeight:'0'
+    });
+    // Never scale text on cards entering or leaving the visible area.
+    if(!before.visible.has(card) || !after.visible.has(card)){
+      card.animate([{translate:dx+'px '+dy+'px'},{translate:'0 0'}],timing);
+    }else{
+      card.animate([frame(from,dx,dy),frame(rect,0,0)],timing);
+    }
+  }
+}
+// On desktop the task grid scrolls independently; compact layouts scroll the page.
+let lastSwitch;
+function captureReadingPosition(grid,cards){
+  const bounds=grid.getBoundingClientRect();
+  const scroller=getComputedStyle(grid).overflowY==='auto'?grid:document.scrollingElement;
+  const start=scroller.scrollTop;
+  const position={scroller,start,first:grid.firstElementChild,width:bounds.width};
+  // Switching back without scrolling should return to the exact original spot.
+  if(lastSwitch && lastSwitch.first===position.first && lastSwitch.width===bounds.width &&
+     lastSwitch.scroller===scroller && Math.abs(lastSwitch.end-start)<2){
+    return {...position,target:lastSwitch.start};
+  }
+  if(start<1)return {...position,target:0};
+  if(scroller.scrollHeight-scroller.clientHeight-start<2)return {...position,target:Infinity};
+  const top=Math.max(bounds.top,$('.toolbar').getBoundingClientRect().bottom,0);
+  const bottom=Math.min(innerHeight,bounds.bottom);
+  if(bottom<=top)return {...position,target:start};
+  const center=(top+bottom)/2;
+  let score=Infinity;
+  for(const [card,box] of cards){
+    if(!card.classList.contains('task') || box.bottom<=top || box.top>=bottom)continue;
+    const distance=Math.abs(box.top+box.height/2-center)+
+      Math.abs(box.left+box.width/2-(bounds.left+bounds.width/2))*.05;
+    if(distance<score){
+      score=distance;
+      position.card=card;
+      position.y=box.top+box.height/2;
+    }
+  }
+  return position;
+}
+function restoreReadingPosition(position){
+  const {card,scroller,y,target}=position;
+  if(card){
+    const box=card.getBoundingClientRect();
+    scroller.scrollTop+=box.top+box.height/2-y;
+  }else if(target!==undefined){
+    scroller.scrollTop=target===Infinity?scroller.scrollHeight:target;
+  }
+  lastSwitch={...position,end:scroller.scrollTop};
+}
+viewButton.onclick=()=>{
+  const grid=$('#tasks');
+  const tiles=!grid.classList.contains('tiles');
+  restoreWords();
+  const before=reducedMotion.matches?null:taskLayout(grid);
+  const anchor=captureReadingPosition(grid,before?.cards??tilePositions(grid));
+  stopViewTransition(grid);
+  setTaskView(tiles);
+  restoreReadingPosition(anchor);
+  if(before?.cards.size)animateTaskLayout(grid,before);
+  try{localStorage.setItem('tasks-view',tiles?'tiles':'list');}catch{}
+};
 $('#direction').onclick=()=>{
   setDirection(!descending);
   renderResults();
@@ -769,8 +1474,10 @@ $('#tasks').onclick=async event=>{
   const task=data.tasks.find(t=>t.id===button.closest('[data-id]').dataset.id);if(!task)return;
   if(button.dataset.action==='fold'){
     const open=button.getAttribute('aria-expanded')!=='true';
-    if(open)collapsedTasks.delete(task.id);else collapsedTasks.add(task.id);
+    const collapsed=filteringByTags()?filteredCollapsed:collapsedTasks;
+    if(open)collapsed.delete(task.id);else collapsed.add(task.id);
     setSubtasksOpen(button,open);
+    if(filteringByTags())return;
     try{
       if(collapsedTasks.size)localStorage.setItem(collapsedKey,JSON.stringify([...collapsedTasks]));
       else localStorage.removeItem(collapsedKey);
@@ -916,7 +1623,7 @@ $('#dark-theme').onchange=event=>{
 window.addEventListener('storage',event=>{
   if(event.key===collapsedKey || event.key===null){
     collapsedTasks=loadCollapsedTasks();
-    document.querySelectorAll('#tasks .subtask-toggle').forEach(button=>{
+    if(!filteringByTags())document.querySelectorAll('#tasks .subtask-toggle').forEach(button=>{
       setSubtasksOpen(button,!collapsedTasks.has(button.closest('.task').dataset.id));
     });
   }

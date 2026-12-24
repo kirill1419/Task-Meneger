@@ -19,10 +19,13 @@ export function nextDue(task, today = dateKey()) {
   if (!validDate(result)) throw new Error('Следующая дата выходит за допустимый диапазон');
   return result;
 }
-export function isWaiting(task, today = dateKey()) {
-  if (task.status !== 'active' || !task.due || task.activeBeforeDays == null) return false;
+export function daysUntilActivation(task, today = dateKey()) {
+  if (task.status !== 'active' || !task.due || task.activeBeforeDays == null) return 0;
   const remaining = (Date.parse(task.due + 'T00:00:00Z') - Date.parse(today + 'T00:00:00Z')) / 86400000;
-  return remaining > task.activeBeforeDays;
+  return Math.max(0, remaining - task.activeBeforeDays);
+}
+export function isWaiting(task, today = dateKey()) {
+  return daysUntilActivation(task, today) > 0;
 }
 export function taskInput(input, tags) {
   const title = typeof input.title === 'string' ? input.title.trim() : '';
@@ -40,6 +43,22 @@ export function taskInput(input, tags) {
 }
 
 // Keep explicit tags separate so removing a child never removes a parent's own tag.
+// Return a display-only subset. Edits and completion progress use the full task.
+export function filterTaskByTags(task,required,excluded){
+  if(!required.length && !excluded.size)return task;
+  if(task.tags.some(id=>excluded.has(id)))return null;
+  const missing=required.filter(id=>!task.tags.includes(id));
+  if(!task.subtasks?.length)return missing.length?null:task;
+  let hiddenUnfinished=0;
+  const subtasks=task.subtasks.filter(item=>{
+    if(task.status==='active' && item.done)return false;
+    const matches=missing.every(id=>item.tags.includes(id)) && !item.tags.some(id=>excluded.has(id));
+    if(!matches && !item.done)hiddenUnfinished++;
+    return matches;
+  });
+  return subtasks.length?{...task,subtasks,hiddenUnfinished}:null;
+}
+
 export function taskTagIds(task){
   return [...new Set([...task.tags,...(task.subtasks??[]).flatMap(item=>item.tags)])];
 }
