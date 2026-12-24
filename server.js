@@ -3,7 +3,7 @@ import {readFile,writeFile,mkdir,rename} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {taskInput,nextDue,dateKey,isWaiting} from './lib.js';
+import {saveTask,updateTask,taskTagIds,dateKey} from './lib.js';
 import {validateBackup} from './backup.js';
 const root = path.dirname(fileURLToPath(import.meta.url));
 const database = process.env.DB_FILE || path.join(root,'data/db.json');
@@ -14,32 +14,54 @@ try { db=JSON.parse(await readFile(database,'utf8')); } catch(error) {
   db={tasks:[],tags:[]}; await writeFile(database,JSON.stringify(db,null,2));
 }
 let queue=Promise.resolve();
-async function mutate(fn) {
+let lastChange,expiry;
+// Only the latest committed change can be reverted. The snapshot never enters the JSON file.
+async function mutate(fn,undoToken=null) {
   const job=queue.then(async()=>{
-    const copy=structuredClone(db); const result=fn(copy);
-    await writeFile(database+'.tmp',JSON.stringify(copy,null,2));
-    await rename(database+'.tmp',database); db=copy; return result;
-  }); queue=job.catch(()=>{}); return job;
+    const undoing=undoToken!==null;
+    if(undoing && (!lastChange || lastChange.token!==undoToken)){
+      throw new Error('Отмена недоступна. Данные уже изменились или время вышло');
+    }
+    const next=undoing?lastChange.previous:fn(structuredClone(db));
+    await writeFile(database+'.tmp',JSON.stringify(next,null,2));
+    await rename(database+'.tmp',database);
+    clearTimeout(expiry);
+    lastChange=undoing?null:{previous:db,token:randomUUID()};
+    // Allow time for the response and the 7-second countdown in the browser.
+    if(lastChange)expiry=setTimeout(()=>{lastChange=null;},15000).unref();
+    db=next;
+    return {state:db,token:lastChange?.token};
+  });
+  queue=job.catch(()=>{});
+  return job;
 }
 function json(res,status,body){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(body));}
 const server=http.createServer(async(req,res)=>{
   try {
     const url=new URL(req.url,'http://localhost');
     if(url.pathname.startsWith('/api/')) {
-      if(req.method==='GET' && url.pathname==='/api/data') return json(res,200,db);
+      if(req.method==='GET' && url.pathname==='/api/data') {
+        res.setHeader('X-Ritm-Undo','1');
+        return json(res,200,db);
+      }
       if(req.method==='GET' && url.pathname==='/api/export') {
         res.setHeader('Content-Disposition',`attachment; filename="tasks-${dateKey()}.json"`);
         return json(res,200,db);
       }
       if(!['POST','PATCH','DELETE'].includes(req.method)) return json(res,405,{error:'Метод не поддерживается'});
       if(req.headers.origin && req.headers.origin!==`http://${req.headers.host}`) return json(res,403,{error:'Недопустимый источник запроса'});
-      const maxBytes=url.pathname==='/api/import'?20*1024*1024:100000;
+      const maxBytes=url.pathname==='/api/import'?20*1024*1024:1024*1024;
       const chunks=[];let size=0;
       for await(const chunk of req){size+=chunk.length;if(size>maxBytes)return json(res,413,{error:'Слишком большой файл или запрос (импорт: максимум 20 МБ)'});chunks.push(chunk);}
       const raw=Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/,'');
       let input;try{input=JSON.parse(raw || (req.method==='DELETE'?'{}':''));}catch{return json(res,400,{error:'Некорректный JSON'});}
       if(!input || typeof input!=='object') return json(res,400,{error:'Некорректные данные'});
-      const result=await mutate(copy=>{
+      if(url.pathname==='/api/undo' && req.method==='POST'){
+        if(typeof input.token!=='string')throw new Error('Укажите действие для отмены');
+        const {state}=await mutate(null,input.token);
+        return json(res,200,state);
+      }
+      const {state,token}=await mutate(copy=>{
         if(url.pathname==='/api/import' && req.method==='POST'){
           const imported=validateBackup(input);
           for(const key of Object.keys(copy))delete copy[key];
@@ -60,7 +82,7 @@ const server=http.createServer(async(req,res)=>{
         } else if(/^\/api\/tags\/[^/]+$/.test(url.pathname) && req.method==='DELETE') {
           const id=url.pathname.split('/').pop();
           if(!copy.tags.some(t=>t.id===id)) throw new Error('Тег не найден');
-          if(copy.tasks.some(t=>t.tags.includes(id))) throw new Error('Нельзя удалить тег: он используется в задачах, включая завершённые и отменённые');
+          if(copy.tasks.some(t=>taskTagIds(t).includes(id))) throw new Error('Нельзя удалить тег: он используется в задачах, включая завершённые и отменённые');
           copy.tags=copy.tags.filter(t=>t.id!==id);
         } else if((url.pathname==='/api/tags' && req.method==='POST') || (/^\/api\/tags\/[^/]+$/.test(url.pathname) && req.method==='PATCH')) {
           const existing=req.method==='PATCH'?copy.tags.find(t=>t.id===url.pathname.split('/').pop()):null;
@@ -72,8 +94,7 @@ const server=http.createServer(async(req,res)=>{
           if(existing) Object.assign(existing,{name,color:input.color});
           else copy.tags.push({id:randomUUID(),name,color:input.color});
         } else if(url.pathname==='/api/tasks' && req.method==='POST') {
-          const fields=taskInput(input,copy.tags);
-          copy.tasks.push({...fields,id:randomUUID(),status:'active',createdAt:new Date().toISOString(),closedAt:null,anchorDay:new Date((fields.due||dateKey())+'T12:00:00').getDate()});
+          saveTask(copy,input);
         } else if(/^\/api\/tasks\/[^/]+$/.test(url.pathname) && req.method==='DELETE') {
           const id=url.pathname.split('/').pop();
           const task=copy.tasks.find(t=>t.id===id);
@@ -83,30 +104,12 @@ const server=http.createServer(async(req,res)=>{
         } else if(/^\/api\/tasks\/[^/]+$/.test(url.pathname) && req.method==='PATCH') {
           const task=copy.tasks.find(t=>t.id===url.pathname.split('/').pop());
           if(!task) throw new Error('Задача не найдена');
-          if(input.status) {
-            if(input.status==='active') {
-              if(!['completed','cancelled'].includes(task.status)) throw new Error('Задача уже активна');
-              if(task.status==='completed') {
-                const index=copy.statistics.findIndex(record=>record.taskId===task.id || (!record.taskId && record.createdAt===task.createdAt && record.closedAt===task.closedAt));
-                if(index!==-1) copy.statistics.splice(index,1);
-              }
-              task.status='active';task.closedAt=null;
-              return copy;
-            }
-            if(!['completed','cancelled'].includes(input.status)) throw new Error('Недопустимый статус');
-            if(task.status!=='active') throw new Error('Задача уже закрыта');
-            if(input.status==='completed' && isWaiting(task)) throw new Error('Срок активации задачи ещё не наступил');
-            task.status=input.status; task.closedAt=new Date().toISOString();
-            if(task.status==='completed') copy.statistics.push({taskId:task.id,createdAt:task.createdAt,closedAt:task.closedAt,due:task.due});
-            if(task.status==='completed' && task.repeat) copy.tasks.push({...task,id:randomUUID(),due:nextDue(task),anchorDay:task.due?task.anchorDay:new Date().getDate(),status:'active',createdAt:new Date().toISOString(),closedAt:null});
-          } else {
-            const fields=taskInput(input,copy.tags);
-            if(fields.due!==task.due) task.anchorDay=new Date((fields.due||dateKey())+'T12:00:00').getDate();
-            Object.assign(task,fields);
-          }
+          updateTask(copy,task,input);
         } else throw new Error('Маршрут не найден');
         return copy;
-      });return json(res,200,result);
+      });
+      res.setHeader('X-Undo-Token',token);
+      return json(res,200,state);
     }
     const files={'/':'index.html','/app.js':'app.js','/style.css':'style.css','/lib.js':'lib.js','/site.webmanifest':'site.webmanifest','/favicon.ico':'favicon.ico','/icon-32.png':'icon-32.png','/icon-192.png':'icon-192.png','/icon-512.png':'icon-512.png'};
     if(!files[url.pathname]) {res.writeHead(404);return res.end('Not found');}

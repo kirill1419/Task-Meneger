@@ -30,9 +30,12 @@ test('API persists, rejects duplicate tags, and creates one recurrence atomicall
     child=spawn(process.execPath,['server.js'],{env:{...process.env,PORT:'3197',DB_FILE:dbFile},stdio:['ignore','pipe','pipe']});
     await Promise.race([once(child.stdout,'data'),new Promise((_,reject)=>{const timer=setTimeout(()=>reject(new Error('Server did not start')),5000);timer.unref();})]);
   }
-  async function request(url,method='GET',body){const res=await fetch('http://127.0.0.1:3197'+url,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});return {status:res.status,data:await res.json()};}
+  async function request(url,method='GET',body){const res=await fetch('http://127.0.0.1:3197'+url,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});return {status:res.status,data:await res.json(),token:res.headers.get('X-Undo-Token')};}
   try{
     await start();
+    const capabilities=await fetch('http://127.0.0.1:3197/api/data');
+    assert.equal(capabilities.headers.get('X-Ritm-Undo'),'1');
+    await capabilities.json();
     const tagResult=await request('/api/tags','POST',{name:' Работа ',color:'#7799ee'});
     assert.equal(tagResult.status,200);const tag=tagResult.data.tags[0];
     assert.equal((await request('/api/tags','POST',{name:'работа',color:'#7799ee'})).status,400);
@@ -144,5 +147,37 @@ test('API persists, rejects duplicate tags, and creates one recurrence atomicall
     assert.equal(imported.status,200);
     assert.deepEqual(imported.data,backup);
     assert.deepEqual(JSON.parse(await readFile(dbFile,'utf8')),backup);
+    const checklist=await request('/api/tasks','POST',{
+      title:'Подзадачи',description:'',tags:[],repeat:{every:1,unit:'weeks'},
+      subtasks:[{id:'a',title:'Первый',tags:[tag.id]},{id:'b',title:'Второй',tags:[]}]
+    });
+    const checkPath='/api/tasks/'+checklist.data.tasks.at(-1).id;
+    const mark=id=>request(checkPath,'PATCH',{subtaskId:id,done:true});
+    const marks=await Promise.all([mark('a'),mark('b')]);
+    assert.ok(marks.every(result=>result.status===200));
+    assert.equal((await mark('a')).status,400);
+    const saved=(await request('/api/export')).data;
+    assert.equal(saved.statistics.length,backup.statistics.length+1);
+    assert.equal(saved.tasks.length,backup.tasks.length+2);
+    assert.equal(saved.tasks.at(-2).status,'completed');
+    assert.ok(saved.tasks.at(-1).subtasks.every(item=>!item.done));
+    const undo=token=>request('/api/undo','POST',{token});
+    const last=marks.find(result=>result.data.tasks.at(-2).status==='completed');
+    const previous=marks.find(result=>result!==last);
+    assert.ok(last.token && previous.token);
+    assert.equal((await undo(previous.token)).status,400);
+    assert.deepEqual((await undo(last.token)).data,previous.data);
+    assert.equal((await undo(last.token)).status,400);
+    assert.deepEqual(JSON.parse(await readFile(dbFile,'utf8')),previous.data);
+    const reimport=await request('/api/import','POST',saved);
+    assert.deepEqual(reimport.data,saved);
+    const deletion=await request(checkPath,'DELETE');
+    assert.equal(deletion.status,200);
+    assert.equal((await undo(reimport.token)).status,400);
+    assert.deepEqual((await undo(deletion.token)).data,saved);
+    const clear=await request('/api/settings/clear-archive','POST',{});
+    assert.deepEqual((await undo(clear.token)).data,saved);
+    const reset=await request('/api/import','POST',{tasks:[],tags:[]});
+    assert.deepEqual((await undo(reset.token)).data,saved);
   }finally{if(child && child.exitCode===null){const stopped=once(child,'exit');child.kill();await stopped;}await rm(dir,{recursive:true,force:true});}
 });
