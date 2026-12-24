@@ -3,7 +3,7 @@ import {readFile,writeFile,mkdir,rename} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {taskInput,nextDue,dateKey} from './lib.js';
+import {taskInput,nextDue,dateKey,isWaiting} from './lib.js';
 import {validateBackup} from './backup.js';
 const root = path.dirname(fileURLToPath(import.meta.url));
 const database = process.env.DB_FILE || path.join(root,'data/db.json');
@@ -95,6 +95,7 @@ const server=http.createServer(async(req,res)=>{
             }
             if(!['completed','cancelled'].includes(input.status)) throw new Error('Недопустимый статус');
             if(task.status!=='active') throw new Error('Задача уже закрыта');
+            if(input.status==='completed' && isWaiting(task)) throw new Error('Срок активации задачи ещё не наступил');
             task.status=input.status; task.closedAt=new Date().toISOString();
             if(task.status==='completed') copy.statistics.push({taskId:task.id,createdAt:task.createdAt,closedAt:task.closedAt,due:task.due});
             if(task.status==='completed' && task.repeat) copy.tasks.push({...task,id:randomUUID(),due:nextDue(task),anchorDay:task.due?task.anchorDay:new Date().getDate(),status:'active',createdAt:new Date().toISOString(),closedAt:null});
@@ -107,10 +108,10 @@ const server=http.createServer(async(req,res)=>{
         return copy;
       });return json(res,200,result);
     }
-    const files={'/':'index.html','/app.js':'app.js','/style.css':'style.css','/lib.js':'lib.js'};
+    const files={'/':'index.html','/app.js':'app.js','/style.css':'style.css','/lib.js':'lib.js','/site.webmanifest':'site.webmanifest','/favicon.ico':'favicon.ico','/icon-32.png':'icon-32.png','/icon-192.png':'icon-192.png','/icon-512.png':'icon-512.png'};
     if(!files[url.pathname]) {res.writeHead(404);return res.end('Not found');}
     const file=files[url.pathname];const content=await readFile(path.join(root,file));
-    res.writeHead(200,{'Content-Type':file.endsWith('.css')?'text/css':file.endsWith('.js')?'text/javascript; charset=utf-8':'text/html; charset=utf-8','X-Content-Type-Options':'nosniff'});res.end(content);
+    res.writeHead(200,{'Content-Type':file.endsWith('.ico')?'image/x-icon':file.endsWith('.png')?'image/png':file.endsWith('.webmanifest')?'application/manifest+json':file.endsWith('.css')?'text/css':file.endsWith('.js')?'text/javascript; charset=utf-8':'text/html; charset=utf-8','X-Content-Type-Options':'nosniff'});res.end(content);
   } catch(error){json(res,400,{error:error.message});}
 });
 server.listen(Number(process.env.PORT)||3000,'127.0.0.1',()=>console.log(`Ритм: http://localhost:${server.address().port}`));
