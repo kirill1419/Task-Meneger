@@ -3,7 +3,7 @@ import {readFile,writeFile,mkdir,rename} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {saveTask,updateTask,taskTagIds,dateKey} from './lib.js';
+import {saveTask,updateTask,taskTagIds,dateKey,completionRecord,migrateActivationDays} from './lib.js';
 import {validateBackup} from './backup.js';
 const root = path.dirname(fileURLToPath(import.meta.url));
 const database = process.env.DB_FILE || path.join(root,'data/db.json');
@@ -13,6 +13,7 @@ try { db=JSON.parse(await readFile(database,'utf8')); } catch(error) {
   if(error.code!=='ENOENT') throw error;
   db={tasks:[],tags:[]}; await writeFile(database,JSON.stringify(db,null,2));
 }
+migrateActivationDays(db);
 let queue=Promise.resolve();
 let lastChange,expiry;
 // Only the latest committed change can be reverted. The snapshot never enters the JSON file.
@@ -69,7 +70,7 @@ const server=http.createServer(async(req,res)=>{
           return copy;
         }
         // Keep statistics independent of archived task cards; migrate older databases lazily.
-        copy.statistics ??= copy.tasks.filter(t=>t.status==='completed'&&t.closedAt).map(t=>({taskId:t.id,createdAt:t.createdAt,closedAt:t.closedAt,due:t.due}));
+        copy.statistics ??= copy.tasks.filter(t=>t.status==='completed'&&t.closedAt).map(completionRecord);
         if(url.pathname==='/api/settings/clear-statistics' && req.method==='POST') {
           copy.statistics=[];
           copy.statisticsResetAt=new Date().toISOString();

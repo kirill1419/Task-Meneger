@@ -121,7 +121,7 @@ test('API persists, rejects duplicate tags, and creates one recurrence atomicall
     assert.equal((await request('/api/tags/reorder','POST',{ids:[order[0]]})).status,400);
     assert.equal((await request('/api/tags/reorder','POST',{ids:[order[0],'unknown']})).status,400);
     assert.deepEqual((await request('/api/data')).data.tags.map(t=>t.id),order);
-    const restoration=await request('/api/tasks','POST',{title:'Вернуть',description:'Описание',due:'2026-12-01',tags:[tag.id],repeat:null});
+    const restoration=await request('/api/tasks','POST',{title:'Вернуть',description:'Описание',due:'2026-12-01',dueTime:'18:00',tags:[tag.id],repeat:null});
     const restoredId=restoration.data.tasks[0].id;
     await request(`/api/tasks/${restoredId}`,'PATCH',{status:'cancelled'});
     const restored=await request(`/api/tasks/${restoredId}`,'PATCH',{status:'active'});
@@ -129,7 +129,9 @@ test('API persists, rejects duplicate tags, and creates one recurrence atomicall
     assert.equal(restored.data.tasks[0].status,'active');
     assert.equal(restored.data.tasks[0].closedAt,null);
     assert.equal(restored.data.tasks[0].due,'2026-12-01');
+    assert.equal(restored.data.tasks[0].dueTime,'18:00');
     const completedAgain=await request(`/api/tasks/${restoredId}`,'PATCH',{status:'completed'});
+    assert.equal(completedAgain.data.statistics.at(-1).dueTime,'18:00');
     const undone=await request(`/api/tasks/${restoredId}`,'PATCH',{status:'active'});
     assert.equal(undone.status,200);
     assert.equal(undone.data.statistics.length,completedAgain.data.statistics.length-1);

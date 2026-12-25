@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Задачи</title><script>try{document.documentElement.dataset.theme=localStorage.getItem("tasks-theme")==="dark"?"dark":"light";}catch{}</script><link rel="stylesheet" href="/style.css"><link rel="icon" type="image/png" sizes="32x32" href="./icon-32.png?v=78a21c38"><link rel="manifest" href="./site.webmanifest"></head>
-<body>
+<body data-palette="classic">
 <aside class="sidebar">
   <button class="primary create" id="create"><span>＋</span> Создать задачу</button>
   <nav id="navigation" aria-label="Фильтры задач"></nav><div class="sidebar-content">
@@ -23,7 +23,78 @@
 <aside class="insights" aria-label="Статистика"><div id="stats"></div></aside>
 <dialog id="task-dialog" aria-labelledby="form-title"><form id="task-form"><div class="dialog-heading"><div><h2 id="form-title">Новая задача</h2></div><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div>
   <div class="task-form-body">
-  <label class="counted-field"><span class="visually-hidden">Название</span><input name="title" required maxlength="128" placeholder="Название" aria-describedby="title-count"><span class="field-counter" id="title-count">0/128</span></label><label class="counted-field counted-textarea"><span class="visually-hidden">Описание</span><textarea name="description" rows="4" maxlength="2048" placeholder="Описание" aria-describedby="description-count"></textarea><span class="field-counter" id="description-count">0/2048</span></label><div class="form-grid deadline-fields"><label>Дата сдачи<input name="due" type="date" min="1900-01-01" max="9999-12-31"></label><label>Сдать через<input name="durationDays" type="number" step="1" placeholder="Без срока"></label><label>Активна за<input name="activeBeforeDays" type="number" min="0" step="1" placeholder="Дней" title="За сколько дней до срока задачу можно выполнить. Пусто — без ограничения."></label></div><div class="form-grid repeat-fields"><label>Повторение<select name="repeat"><option value="none">Не повторять</option><option value="days">Каждый день</option><option value="weeks">Каждую неделю</option><option value="months">Каждый месяц</option><option value="custom">Свой интервал</option></select></label><label class="repeat-count-field" hidden>Число<input name="every" type="number" min="1" max="365" step="1" value="1" required></label><label class="repeat-unit-field" hidden>Период<select name="unit"><option value="days">Дней</option><option value="weeks">Недель</option><option value="months">Месяцев</option></select></label></div><fieldset><legend>Теги</legend><div class="tag-picker-row"><div id="tag-picker"></div><button type="button" class="new-tag-button" id="task-add-tag" aria-label="Создать тег" title="Создать тег">+</button></div></fieldset>
+  <label class="counted-field"><span class="visually-hidden">Название</span><input name="title" required maxlength="128" placeholder="Название" aria-describedby="title-count"><span class="field-counter" id="title-count">0/128</span></label><label class="counted-field counted-textarea"><span class="visually-hidden">Описание</span><textarea name="description" rows="4" maxlength="2048" placeholder="Описание" aria-describedby="description-count"></textarea><span class="field-counter" id="description-count">0/2048</span></label>
+  <div class="form-grid deadline-fields">
+    <div class="date-field">
+      <label for="due-date">Дата сдачи</label>
+      <div class="date-control">
+        <input id="due-date" name="due" type="date" min="1900-01-01" max="9999-12-31">
+        <button id="open-calendar" type="button" popovertarget="due-calendar" aria-label="Выбрать дату сдачи" aria-haspopup="dialog">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7.5 3v4m9-4v4M3 10h18m-14 5h2m3 0h2"/></svg>
+        </button>
+      </div>
+      <div id="due-calendar" popover role="dialog" aria-label="Дата сдачи">
+        <div class="calendar-header">
+          <button type="button" id="calendar-period" aria-live="polite"></button>
+          <button type="button" id="calendar-prev"></button>
+          <button type="button" id="calendar-next"></button>
+        </div>
+        <div class="calendar-stage">
+          <div class="calendar-view">
+            <div class="calendar-weekdays" aria-hidden="true"><span>Пн</span><span>Вт</span><span>Ср</span><span>Чт</span><span>Пт</span><span>Сб</span><span>Вс</span></div>
+            <div class="calendar-grid" id="calendar-dates"></div>
+          </div>
+        </div>
+        <div class="calendar-actions">
+          <button type="button" id="calendar-clear">Без срока</button>
+          <output id="calendar-days" for="due-date" aria-label="Дней до срока">—</output>
+          <button type="button" id="calendar-today">Сегодня</button>
+        </div>
+      </div>
+    </div>
+    <div class="day-field">
+      <label for="duration-days">Сдать через</label>
+      <div class="day-control">
+        <input id="duration-days" name="durationDays" type="number" step="1" placeholder="Без срока" aria-describedby="duration-tip">
+        <button type="button" class="day-clear" aria-label="Очистить поле «Сдать через»">×</button>
+        <button type="button" class="day-up" aria-label="Увеличить «Сдать через» на день"></button>
+        <button type="button" class="day-down" aria-label="Уменьшить «Сдать через» на день"></button>
+      </div>
+      <div class="day-tip" id="duration-tip" role="tooltip" popover="manual">
+        <strong>Через сколько дней сдать задачу</strong>
+        0 — сегодня, 1 — завтра.
+      </div>
+    </div>
+    <div class="time-field" role="group" aria-labelledby="due-time-label" aria-describedby="deadline-hint">
+      <span id="due-time-label">Время сдачи</span>
+      <div class="time-picker">
+        <button type="button" name="dueHour" value="24" popovertarget="hour-grid" aria-labelledby="hour-label hour-value">
+          <span class="visually-hidden" id="hour-label">Часы сдачи</span><span id="hour-value">24</span>
+        </button>
+        <div class="time-grid" id="hour-grid" popover role="group" aria-labelledby="hour-label"></div>
+        <span aria-hidden="true">:</span>
+        <button type="button" name="dueMinute" value="00" popovertarget="minute-grid" aria-labelledby="minute-label minute-value">
+          <span class="visually-hidden" id="minute-label">Минуты сдачи</span><span id="minute-value">00</span>
+        </button>
+        <div class="time-grid" id="minute-grid" popover role="group" aria-labelledby="minute-label"></div>
+      </div>
+    </div>
+    <div class="day-field">
+      <label for="active-before-days">Активна за</label>
+      <div class="day-control">
+        <input id="active-before-days" name="activeBeforeDays" type="number" min="1" step="1" placeholder="От 1 дня" aria-describedby="activation-tip deadline-hint">
+        <button type="button" class="day-clear" aria-label="Очистить поле «Активна за»">×</button>
+        <button type="button" class="day-up" aria-label="Увеличить «Активна за» на день"></button>
+        <button type="button" class="day-down" aria-label="Уменьшить «Активна за» на день"></button>
+      </div>
+      <div class="day-tip" id="activation-tip" role="tooltip" popover="manual">
+        <strong>Когда задача станет активной</strong>
+        1 — за один день до срока.<br>Пусто — сразу.
+      </div>
+    </div>
+    <div id="deadline-hint" aria-live="polite"></div>
+  </div>
+  <div class="form-grid repeat-fields"><label>Повторение<select name="repeat"><option value="none">Не повторять</option><option value="days">Каждый день</option><option value="weeks">Каждую неделю</option><option value="months">Каждый месяц</option><option value="custom">Свой интервал</option></select></label><label class="repeat-count-field" hidden>Число<input name="every" type="number" min="1" max="365" step="1" value="1" required></label><label class="repeat-unit-field" hidden>Период<select name="unit"><option value="days">Дней</option><option value="weeks">Недель</option><option value="months">Месяцев</option></select></label></div><fieldset><legend>Теги</legend><div class="tag-picker-row"><div id="tag-picker"></div><button type="button" class="new-tag-button" id="task-add-tag" aria-label="Создать тег" title="Создать тег">+</button></div></fieldset>
   <fieldset class="subtask-editor">
     <legend>Подзадачи</legend>
     <div id="subtask-drafts"></div>
@@ -55,11 +126,67 @@
 </dialog>
 <dialog id="tags-dialog" aria-labelledby="tags-title"><div class="dialog-heading"><h2 id="tags-title">Теги</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><div id="managed-tags"></div><button type="button" id="manager-create-tag" class="managed-tag-create"><span aria-hidden="true">+</span> Создать тег</button><p class="form-error" id="tags-error" role="alert"></p></dialog>
 <dialog id="tag-dialog"><form id="tag-form"><div class="dialog-heading"><h2 id="tag-form-title">Новый тег</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><div class="tag-create-row"><label class="tag-color-field"><span class="visually-hidden">Цвет тега</span><input name="color" type="color" value="#7d8fea" title="Цвет тега"></label><label class="tag-name-field"><span class="visually-hidden">Название</span><input name="name" required maxlength="40" placeholder="Название"></label></div><p class="form-error" id="tag-error" role="alert"></p><div class="dialog-actions"><button type="button" class="secondary" data-close>Отмена</button><button class="primary" type="submit">Создать тег</button></div></form></dialog>
-<dialog id="settings-dialog" aria-labelledby="settings-title"><div class="dialog-heading"><h2 id="settings-title">Настройки</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><label class="theme-setting"><span class="settings-theme-label"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15.5A9 9 0 0 1 8.5 4 9 9 0 1 0 20 15.5Z"/></svg><span>Тёмная тема</span></span><input id="dark-theme" type="checkbox" role="switch"><span class="theme-switch" aria-hidden="true"></span></label><div class="settings-actions"><button type="button" data-cleanup="statistics"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16 M6 15v-4 M12 15V5 M18 15V8"/></svg><span>Очистить статистику</span></button><button type="button" data-cleanup="archive"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18 M9 6V3h6v3 M5 6l1 15h12l1-15 M10 10v7 M14 10v7"/></svg><span>Удалить все завершённые и отменённые задачи</span></button><div class="settings-transfer-row"><button type="button" id="export-data"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12 m-5-5 5 5 5-5 M4 16v5h16v-5"/></svg><span>Экспорт</span></button><button type="button" id="import-data"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4 m-5 5 5-5 5 5 M4 16v5h16v-5"/></svg><span>Импорт</span></button></div><input id="import-file" type="file" accept=".json,application/json" hidden><button type="button" id="open-about"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6 M12 7h.01"/></svg><span>О программе</span></button></div></dialog>
+<dialog id="settings-dialog" aria-labelledby="settings-title"><div class="dialog-heading"><h2 id="settings-title">Настройки</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><label class="theme-setting"><span class="settings-theme-label"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15.5A9 9 0 0 1 8.5 4 9 9 0 1 0 20 15.5Z"/></svg><span>Тёмная тема</span></span><input id="dark-theme" type="checkbox" role="switch"><span class="theme-switch" aria-hidden="true"></span></label>
+  <fieldset id="deadline-palette">
+    <legend>Палитра сроков</legend>
+    <div class="palette-scale"><span>До сдачи</span><span>&lt; 72 ч</span><span>&lt; 48 ч</span><span>&lt; 24 ч</span></div>
+    <label data-palette="classic">
+      <input type="radio" name="palette" value="classic" checked>
+      <span>Классическая<span class="visually-hidden">. Медовый, мандариновый, красный</span></span>
+      <span class="palette-sample" aria-hidden="true"></span>
+    </label>
+    <label data-palette="contrast">
+      <input type="radio" name="palette" value="contrast">
+      <span>Контрастная<span class="visually-hidden">. Бирюзовый, янтарный, красный</span></span>
+      <span class="palette-sample" aria-hidden="true"></span>
+    </label>
+    <label data-palette="red">
+      <input type="radio" name="palette" value="red">
+      <span>Только красный<span class="visually-hidden">. Красный для всех трёх сроков</span></span>
+      <span class="palette-sample" aria-hidden="true"></span>
+    </label>
+  </fieldset>
+  <div class="settings-actions"><button type="button" data-cleanup="statistics"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16 M6 15v-4 M12 15V5 M18 15V8"/></svg><span>Очистить статистику</span></button><button type="button" data-cleanup="archive"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18 M9 6V3h6v3 M5 6l1 15h12l1-15 M10 10v7 M14 10v7"/></svg><span>Удалить все завершённые и отменённые задачи</span></button><div class="settings-transfer-row"><button type="button" id="export-data"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12 m-5-5 5 5 5-5 M4 16v5h16v-5"/></svg><span>Экспорт</span></button><button type="button" id="import-data"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4 m-5 5 5-5 5 5 M4 16v5h16v-5"/></svg><span>Импорт</span></button></div><input id="import-file" type="file" accept=".json,application/json" hidden><button type="button" id="open-about"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6 M12 7h.01"/></svg><span>О программе</span></button></div></dialog>
 <dialog id="cleanup-dialog" aria-labelledby="cleanup-title" aria-describedby="cleanup-description"><div class="dialog-heading"><h2 id="cleanup-title">Подтверждение</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><p id="cleanup-description"></p><p id="cleanup-error" class="form-error" role="alert"></p><div class="dialog-actions"><button type="button" class="secondary" data-close>Отмена</button><button type="button" class="primary cleanup-confirm" id="confirm-cleanup" disabled>Очистить (3)</button></div></dialog>
 <dialog id="cancel-task-dialog" aria-labelledby="cancel-task-title" aria-describedby="cancel-task-description"><div class="dialog-heading"><h2 id="cancel-task-title">Отменить задачу?</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><p id="cancel-task-description"></p><p id="cancel-task-error" class="form-error" role="alert"></p><div class="dialog-actions"><button type="button" class="secondary" data-close>Оставить задачу</button><button type="button" class="primary cleanup-confirm" id="confirm-cancel-task">Отменить задачу</button></div></dialog>
 <dialog id="delete-task-dialog" aria-labelledby="delete-task-title" aria-describedby="delete-task-description"><div class="dialog-heading"><h2 id="delete-task-title">Удалить задачу?</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><p id="delete-task-description"></p><p id="delete-task-error" class="form-error" role="alert"></p><div class="dialog-actions"><button type="button" class="secondary" data-close>Отмена</button><button type="button" class="primary cleanup-confirm" id="confirm-delete-task">Удалить</button></div></dialog>
-<dialog id="about-dialog" aria-labelledby="about-title"><div class="dialog-heading"><h2 id="about-title">О программе</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><div class="about-content"><p>Локальный менеджер задач для планирования дел, контроля сроков и отслеживания выполнения. Задачи и теги сохраняются на вашем компьютере в JSON-файле.</p><section class="release-notes" aria-labelledby="release-title" tabindex="0"><h3 id="release-title">v.1.3.0 - 24 дек. 2026</h3>
+<dialog id="about-dialog" aria-labelledby="about-title"><div class="dialog-heading"><h2 id="about-title">О программе</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><div class="about-content"><p>Локальный менеджер задач для планирования дел, контроля сроков и отслеживания выполнения. Задачи и теги сохраняются на вашем компьютере в JSON-файле.</p><section class="release-notes" aria-labelledby="release-title" tabindex="0">
+<h3 id="release-title">v2.0.0 - «Часы и минуты» <span>- 25 дек. 2026</span></h3>
+<h4>Срок сдачи и активация</h4>
+<ul>
+<li>Теперь можно задать точное время сдачи. Часы выбираются на плитках от 24 до 00, минуты — с шагом в 5 минут.</li>
+<li>По умолчанию срок заканчивается в 24:00. Для воскресенья это полночь в начале понедельника. Если выбрать 00:00, задача станет просроченной в самом начале воскресенья.</li>
+<li>В поле «Активна за» укажите целое число дней от 1. Если срок в воскресенье в 18:00, при значении 1 задача станет активной в субботу в 18:00. Оставьте поле пустым, чтобы начать сразу.</li>
+<li>У старых задач сохранились прежние сроки и моменты активации. При загрузке старой базы или резервной копии заполненные значения «Активна за» увеличиваются на один день.</li>
+<li>Сортировка по сроку и статистика выполнения в срок учитывают часы и минуты. Время сдачи сохраняется при копировании, повторении, экспорте и импорте задач.</li>
+</ul>
+<h4>Создание и редактирование</h4>
+<ul>
+<li>Поле «Сдать через» теперь рядом с датой. Под полями видны точные даты, дни недели и время активации и сдачи. Для 24:00 показано 0:00 следующего дня, для задачи без срока — «Бессрочная».</li>
+<li>В полях «Сдать через» и «Активна за» щелчок выделяет число целиком. Стрелки меняют его на один день, крестик очищает поле. При наведении рядом с курсором появляются примеры.</li>
+<li>Выбор часов, минут и повторения плавно открывается и закрывается. Список повторения раскрывается вниз, если под ним достаточно места.</li>
+</ul>
+<h4>Календарь</h4>
+<ul>
+<li>В обеих темах выходные выделены синим, а дни соседних месяцев приглушены. При прокрутке календарь сам переключает активный месяц.</li>
+<li>Одно деление колёсика плавно прокручивает календарь на неделю, стрелки — на месяц. На телефоне листайте недели свайпом. Нажмите на название месяца, чтобы открыть панель выбора месяца и года поверх календаря.</li>
+<li>Кнопка «Сегодня» плавно возвращает к текущему месяцу и сохраняет выбранную дату. Кнопка «Без срока» снимает срок сдачи.</li>
+<li>Полоса соединяет сегодняшний день с выбранной датой. Внизу видно число дней до сдачи. При наведении на другую дату меняется только счётчик.</li>
+</ul>
+<h4>Карточки задач</h4>
+<ul>
+<li>Счётчик показывает полные сутки до сдачи. Если осталось 2 дня и 23 часа, вы увидите «Осталось 2 дня».</li>
+<li>В последние сутки отсчёт становится точнее. Сначала видны часы, затем «9ч 55м», «32 мин», «9м 47с» и «27 сек». В последние 10 минут счётчик обновляется каждую секунду.</li>
+<li>У неактивных задач крупно показано время до активации, строкой ниже — время до сдачи. Оба счётчика работают одинаково. В момент активации карточка обновляется автоматически.</li>
+<li>Время сдачи указано в квадратных скобках перед датой, а после года добавлен день недели. В списке срок со временем занимает две строки, в плитке — одну. Срок на 24:00 показан одной строкой без времени. Повторение сокращено в обоих режимах, например «↻ 1 нед.».</li>
+</ul>
+<h4>Цвета и меню действий</h4>
+<ul>
+<li>В настройках появилась «Палитра сроков». По умолчанию выбрана классическая палитра. Когда остаётся меньше 72 часов, контур становится медовым, меньше 48 часов — мандариновым, меньше 24 часов — красным. Просроченные задачи остаются красными.</li>
+<li>Можно выбрать контрастную палитру с бирюзовым, янтарным и красным или вариант «Только красный» на все трое суток. Браузер запоминает выбор.</li>
+<li>Меню «⋮» плавно раскрывается вниз или вверх в зависимости от свободного места и закрывается при прокрутке. Соседние карточки больше не перекрывают меню неактивной задачи.</li>
+</ul>
+<h3>v1.3.0 - «Плиточный режим» <span>- 24 дек. 2026</span></h3>
 <ul>
 <li>Добавлен режим «Плитка». Кнопка между сортировкой и поиском переключает вид задач. Браузер запоминает выбор.</li>
 <li>В плитке подзадачи раскрываются справа, и карточка занимает два места. Наведите курсор на сокращённое название, описание или счётчик «+N», чтобы увидеть полный текст или все теги.</li>
@@ -69,7 +196,7 @@
 <li>Карточки плавно перемещаются при сортировке, фильтрации и смене режима. Добавлены анимации для окон и подсказок.</li>
 <li>Исправлены скачки текста и счётчика тегов при смене режима. В длинных списках улучшена плавность анимации и сохраняется место прокрутки.</li>
 </ul>
-<h3>v.1.2.0 - 19 дек. 2026</h3>
+<h3>v1.2.0 - «Задача в задаче» <span>- 19 дек. 2026</span></h3>
 <ul>
 <li>В задачу можно добавить подзадачи со своими названиями, описаниями и тегами. Срок сдачи и повторение общие для всей задачи.</li>
 <li>Подзадачи можно отмечать прямо в карточке. Нажмите на название, чтобы прочитать описание и открыть ссылки. У выполненных подзадач название зачёркнуто, а теги становятся серыми.</li>
@@ -89,7 +216,7 @@
 <li>В разделе «Завершённые» по умолчанию выбрана сортировка «По дате завершения». Последняя выполненная задача идёт первой. При выходе из раздела возвращается прежняя сортировка.</li>
 <li>Исправлено сжатие карточек в длинных списках. Подзадачи, описания и строки повторения теперь помещаются внутри карточек.</li>
 </ul>
-<h3>v.1.1.1 - 18 дек. 2026</h3>
+<h3>v1.1.1 - «Исключение» <span>- 18 дек. 2026</span></h3>
 <ul>
 <li>День сдачи входит в срок выполнения. Теперь отсчёт на карточке идёт так — «3 дня», «2 дня», «Сегодня», «Просрочено на 1 день». В поле «Количество дней» единица означает сегодня, двойка — завтра.</li>
 <li>Новый раздел «Бессрочные» над «Неактивными» показывает активные задачи без даты сдачи и их количество.</li>
@@ -99,7 +226,8 @@
 <li>Списки сортировки, повторения и выбора периода, а также меню действий с задачей получили единое оформление в обеих темах. На узких экранах выбор повторения занимает отдельную строку.</li>
 <li>Окна создания и редактирования задач и тегов, управления тегами и настроек плавно открываются и закрываются. Анимация учитывает системную настройку уменьшения движения.</li>
 </ul>
-<h3>v.1.1.0 - 22 нояб. 2026</h3><ul><li>Совместный фильтр по нескольким тегам и отдельный раздел «Неактивные». Кнопка создания задачи закреплена над списком тегов.</li><li>Поле «Активна за» задаёт число дней до срока, когда задачу можно выполнить. До этой даты карточка отображается серой в конце списка. Повторения наследуют эту настройку.</li></ul><h3>v.1.0.0 - 15 окт. 2026</h3><ul><li>Создание, редактирование и копирование задач с названием, описанием, тегами и необязательным сроком.</li><li>Счётчики символов: до 128 в названии и до 2048 в описании. Ссылки в описании открываются в новой вкладке.</li><li>Двусторонний пересчёт даты сдачи и количества дней на выполнение.</li><li>Повторения каждый день, неделю, месяц или через свой интервал. После завершения создаётся следующая задача.</li><li>Управление тегами: создание, изменение названия и цвета, сортировка перетаскиванием. Используемые в задачах теги защищены от удаления.</li><li>Поиск, сортировка и фильтрация по тегам. Цвет карточки отражает близость срока сдачи.</li><li>Завершение с зелёным выделением и возможностью отмены в течение 2 секунд. Зелёные пиксели при завершении летят вверх, серые при отмене и удалении — вниз.</li><li>Подтверждение отмены и полного удаления задач. Восстановление отменённых задач и отмена выполнения завершённых с корректировкой статистики.</li><li>Активность за последние 7 дней с числом завершений за каждый день, количество активных задач по срокам на текущую и две следующие недели, доля завершённых в срок.</li><li>Текущая дата и день недели рядом с поиском. Тёмная тема с сохранением выбора.</li><li>Очистка статистики и удаление архива с трёхсекундной задержкой подтверждения.</li><li>Экспорт всей JSON-базы и импорт с проверкой файла и подтверждением полной замены данных.</li><li>Локальное хранение данных и ярлыки для запуска, остановки и перезапуска сервера.</li></ul></section></div><div class="dialog-actions"><button type="button" class="primary" data-close>Закрыть</button></div></dialog>
+<h3>v1.1.0 - «Неактивный» <span>- 22 нояб. 2026</span></h3><ul><li>Совместный фильтр по нескольким тегам и отдельный раздел «Неактивные». Кнопка создания задачи закреплена над списком тегов.</li><li>Поле «Активна за» задаёт число дней до срока, когда задачу можно выполнить. До этой даты карточка отображается серой в конце списка. Повторения наследуют эту настройку.</li></ul>
+<h3>v1.0.0 - «Релиз» <span>- 15 окт. 2026</span></h3><ul><li>Создание, редактирование и копирование задач с названием, описанием, тегами и необязательным сроком.</li><li>Счётчики символов: до 128 в названии и до 2048 в описании. Ссылки в описании открываются в новой вкладке.</li><li>Двусторонний пересчёт даты сдачи и количества дней на выполнение.</li><li>Повторения каждый день, неделю, месяц или через свой интервал. После завершения создаётся следующая задача.</li><li>Управление тегами: создание, изменение названия и цвета, сортировка перетаскиванием. Используемые в задачах теги защищены от удаления.</li><li>Поиск, сортировка и фильтрация по тегам. Цвет карточки отражает близость срока сдачи.</li><li>Завершение с зелёным выделением и возможностью отмены в течение 2 секунд. Зелёные пиксели при завершении летят вверх, серые при отмене и удалении — вниз.</li><li>Подтверждение отмены и полного удаления задач. Восстановление отменённых задач и отмена выполнения завершённых с корректировкой статистики.</li><li>Активность за последние 7 дней с числом завершений за каждый день, количество активных задач по срокам на текущую и две следующие недели, доля завершённых в срок.</li><li>Текущая дата и день недели рядом с поиском. Тёмная тема с сохранением выбора.</li><li>Очистка статистики и удаление архива с трёхсекундной задержкой подтверждения.</li><li>Экспорт всей JSON-базы и импорт с проверкой файла и подтверждением полной замены данных.</li><li>Локальное хранение данных и ярлыки для запуска, остановки и перезапуска сервера.</li></ul></section></div><div class="dialog-actions"><button type="button" class="primary" data-close>Закрыть</button></div></dialog>
 <dialog id="import-dialog" aria-labelledby="import-title"><div class="dialog-heading"><h2 id="import-title">Импорт базы данных</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><p id="import-summary"></p><p>Все текущие задачи, теги и статистика будут заменены данными из файла. После импорта у вас будет 7 секунд на отмену.</p><p class="form-error" id="import-error" role="alert"></p><div class="dialog-actions"><button type="button" class="secondary" data-close>Отмена</button><button type="button" class="primary cleanup-confirm" id="confirm-import">Заменить данные</button></div></dialog>
 <div id="toast" popover="manual">
   <span class="toast-clock" aria-hidden="true">

@@ -1,4 +1,4 @@
-import {dateKey,isWaiting,daysUntilActivation,taskTagIds,filterTaskByTags,resetSubtasks} from './lib.js';
+import {dateKey,dueAt,activationAt,isWaiting,deadlineUrgency,dayUnit,countdown,completedOnTime,taskTagIds,filterTaskByTags,resetSubtasks} from './lib.js';
 const $=s=>document.querySelector(s);
 let data={tasks:[],tags:[]},view='active',editing=null,descending=false;
 const selectedTags=new Set(),excludedTags=new Set();
@@ -31,8 +31,8 @@ function linkifyDescription(value){
 function days(key){
   return dayNumber(key)-dayNumber(dateKey());
 }
-const plural=n=>n%10===1&&n%100!==11?'день':n%10>=2&&n%10<=4&&(n%100<12||n%100>14)?'дня':'дней';
-const shortDate=key=>new Date(key+'T12:00:00').toLocaleDateString('ru-RU',{day:'numeric',month:'short',year:'numeric'});
+const dayMonthFormat=new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'short'});
+const weekdayFormat=new Intl.DateTimeFormat('ru-RU',{weekday:'short'});
 function weekMonday(key=dateKey()){
   const monday=new Date(key+'T12:00:00');
   monday.setDate(monday.getDate()-(monday.getDay()+6)%7);
@@ -459,25 +459,66 @@ function navButton(label,status){
   const icon=`<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">${navIcons[status]}</svg>`;
   return `<button class="nav-item ${view===status&&!selectedTags.size&&!excludedTags.size?'active':''}" data-view="${status}">${icon}${label}<span class="count">${count}</span></button>`;
 }
-function repeatLabel(repeat){if(!repeat)return '';if(repeat.every===1)return {days:'Каждый день',weeks:'Каждую неделю',months:'Каждый месяц'}[repeat.unit];return `Каждые ${repeat.every} ${{days:'дн.',weeks:'нед.',months:'мес.'}[repeat.unit]}`;}
-function deadlineBlock(task,caption,label){
+function deadlineDate(due,time){
+  if(!due)return '';
+  const date=new Date(due+'T12:00:00');
+  const first='до '+(time?'['+time+'] ':'')+dayMonthFormat.format(date);
+  const second=date.getFullYear()+' г., '+weekdayFormat.format(date).toLocaleUpperCase('ru-RU');
+  const label=time?`<span>${first}</span> <span>${second}</span>`:`${first} ${second}`;
+  return `<time datetime="${due}${time?'T'+time:''}">${label}</time>`;
+}
+function deadlineBlock(task,caption,label,now){
   const {due,repeat}=task;
-  const date=due?'<time datetime="'+due+'">до '+shortDate(due)+'</time>':'';
+  const time=task.dueTime && task.dueTime!=='24:00'?task.dueTime:'';
+  const date=deadlineDate(due,time);
   let badge='';
   if(repeat){
-    const full=repeatLabel(repeat);
     const unit={days:'дн.',weeks:'нед.',months:'мес.'}[repeat.unit];
-    badge='<span class="repeat-badge" title="'+full+'"><span class="repeat-full">↻ '+full+'</span><span class="repeat-short">↻ '+repeat.every+' '+unit+'</span></span>';
+    const interval=repeat.every+' '+unit;
+    const full=repeat.every===1?{days:'Каждый день',weeks:'Каждую неделю',months:'Каждый месяц'}[repeat.unit]:'Каждые '+interval;
+    badge='<span class="repeat-badge" title="'+full+'">↻ '+interval+'</span>';
   }
-  const wait=daysUntilActivation(task);
-  const activation=wait===1?'Активна завтра':'Активна через '+wait+' дн.';
+  const start=activationAt(task);
+  const waiting=start>now;
+  const end=task.status==='active' && due && due>=dateKey(now)?' data-end="'+dueAt(task)+'"':'';
+  const value=waiting?'<small>'+label+'</small>':'<strong>'+label+'</strong>';
   return '<div class="deadline">'+
-    (wait?'<div class="deadline-activation"><small>'+activation+'</small></div>':'')+
-    '<div class="deadline-summary"><small>'+caption+'</small><strong>'+label+'</strong></div>'+
+    (waiting?'<div class="deadline-activation" aria-live="off" data-end="'+start+'"><small>Активна через</small> <strong></strong></div>':'')+
+    '<div class="deadline-summary" aria-live="off"'+end+'><small>'+caption+'</small> '+value+'</div>'+
     (date||badge?'<div class="deadline-details">'+date+badge+'</div>':'')+'</div>';
+}
+let deadlineTimer, nextRefresh, visibleDeadlines=[];
+function refreshDeadlines(){
+  clearTimeout(deadlineTimer);
+  const now=Date.now();
+  if(now>=nextRefresh){render();return;}
+  let interval=60000;
+  for(const item of visibleDeadlines){
+    const {captionNode,labelNode,card,end}=item;
+    const remaining=end-now;
+    if(item.urgency){
+      const urgency=deadlineUrgency(remaining);
+      if(urgency!==item.urgency){
+        card.classList.replace(item.urgency,urgency);
+        item.urgency=urgency;
+      }
+    }
+    // At an exact minute show the whole unit, then tick once into the next minute.
+    if(remaining>0 && (remaining<=600000 || remaining%60000===0))interval=1000;
+    const {caption,label}=countdown(remaining<600000?Math.ceil(remaining/1000)*1000:remaining);
+    if(captionNode && captionNode.textContent!==caption)captionNode.textContent=caption;
+    if(labelNode.textContent!==label)labelNode.textContent=label;
+  }
+  // Deadlines and activations fall on whole minutes. Keep open menus and focus intact.
+  deadlineTimer=setTimeout(refreshDeadlines,interval-now%interval);
 }
 function render(animate=false){
   const today=new Date();
+  nextRefresh=new Date(today).setHours(24,0,0,0);
+  for(const task of data.tasks){
+    const start=activationAt(task);
+    if(start>today && start<nextRefresh)nextRefresh=start;
+  }
   $('#current-date').dateTime=dateKey(today);
   const dateText=today.toLocaleDateString('ru-RU',{day:'numeric',month:'short',year:'numeric'});
   const weekday=today.toLocaleDateString('ru-RU',{weekday:'long'});
@@ -523,7 +564,8 @@ function render(animate=false){
       case 'completed':order=Date.parse(b.closedAt)-Date.parse(a.closedAt);break;
       case 'new':order=b.createdAt.localeCompare(a.createdAt);break;
       case 'title':order=a.title.localeCompare(b.title,'ru');break;
-      default:order=(a.due||'9999-99-99').localeCompare(b.due||'9999-99-99');
+      default:order=(a.due||'9999-99-99').localeCompare(b.due||'9999-99-99') ||
+        (a.dueTime??'24:00').localeCompare(b.dueTime??'24:00');
     }
     return descending?-order:order;
   });
@@ -540,23 +582,29 @@ function render(animate=false){
     const divider=monday && previousMonday && monday.getTime()!==previousMonday.getTime()?weekDivider(monday):'';
     previousMonday=monday;
     const d=task.due?days(task.due):null;
-    const state=task.status!=='active'?'closed':isWaiting(task)?'waiting':d!==null&&d<3?'urgent':d!==null&&d<7?'soon':'';
-    let caption='',label='Без срока';
-    if(d===0){
-      caption='Срок сдачи';
-      label='Сегодня';
-    }else if(d===-1){
+    const state=task.status!=='active'?'closed':isWaiting(task,today)?'waiting':d!==null&&d<0?'urgent':d!==null&&d<7?'soon':'';
+    // refreshDeadlines fills in active deadlines from the exact timestamp.
+    let caption='',label=d===null?'Без срока':'';
+    if(d===-1){
       caption='Просрочено';
       label='Вчера';
-    }else if(d!==null){
-      const count=Math.abs(d),unit=plural(count);
-      caption=d<0?'Просрочено на':unit==='день'?'Остался':'Осталось';
-      label=count+' '+unit;
+    }else if(d<0){
+      caption='Просрочено на';
+      label=-d+' '+dayUnit(-d);
     }
     if(task.status!=='active'){caption='Статус';label=task.status==='completed'?'Завершена':'Отменена';}
-    return divider+`<article class="task ${state}" data-id="${task.id}"><button class="complete" data-action="complete" ${task.status!=='active'?'disabled':''} aria-label="Завершить: ${escape(task.title)}">${task.status==='completed'?'✓':task.status==='cancelled'?'−':''}</button><div class="task-content"><h3>${escape(task.title)}</h3>${task.tags.length?`<div class="task-tags">${tagPills(task.tags)}</div>`:''}${task.description?`<div class="description-space"><p class="task-description">${linkifyDescription(task.description)}</p></div>`:''}</div>${deadlineBlock(task,caption,label)}<details class="task-menu"><summary aria-label="Действия над задачей">⋮</summary><div class="menu-popup">${task.status==='active'?'<button data-action="edit"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16 12-12 4 4L8 20H4v-4Z M14 6l4 4"/></svg><span>Изменить</span></button><button data-action="copy"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h4"/></svg><span>Копировать</span></button><button class="danger" data-action="cancel"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m7 17 10-10"/></svg><span>Отменить задачу</span></button>':`<button data-action="restore">${task.status==='cancelled'?'Восстановить задачу':'Отменить выполнение'}</button><button class="danger" data-action="delete">Удалить</button>`}</div></details>${subtaskList(task)}</article>`;
+    return divider+`<article class="task ${state}" data-id="${task.id}"><button class="complete" data-action="complete" ${task.status!=='active'?'disabled':''} aria-label="Завершить: ${escape(task.title)}">${task.status==='completed'?'✓':task.status==='cancelled'?'−':''}</button><div class="task-content"><h3>${escape(task.title)}</h3>${task.tags.length?`<div class="task-tags">${tagPills(task.tags)}</div>`:''}${task.description?`<div class="description-space"><p class="task-description">${linkifyDescription(task.description)}</p></div>`:''}</div>${deadlineBlock(task,caption,label,today)}<details class="task-menu"><summary aria-label="Действия над задачей">⋮</summary><div class="menu-popup">${task.status==='active'?'<button data-action="edit"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16 12-12 4 4L8 20H4v-4Z M14 6l4 4"/></svg><span>Изменить</span></button><button data-action="copy"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h4"/></svg><span>Копировать</span></button><button class="danger" data-action="cancel"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m7 17 10-10"/></svg><span>Отменить задачу</span></button>':`<button data-action="restore">${task.status==='cancelled'?'Восстановить задачу':'Отменить выполнение'}</button><button class="danger" data-action="delete">Удалить</button>`}</div></details>${subtaskList(task)}</article>`;
   }).join(''):`<div class="empty"><h2>${query?'Ничего не найдено':view==='active'?'Нет активных задач':'Нет задач'}</h2><p>${query?'Попробуйте другое название, описание или тег.':view==='active'?'':''}</p>${view==='active'&&!query?'<button class="primary" id="empty-create">＋ Создать задачу</button>':''}</div>`;
 
+  visibleDeadlines=Array.from($('#tasks').querySelectorAll('.deadline [data-end]'),summary=>{
+    const card=summary.closest('.task');
+    return {
+      card,end:Number(summary.dataset.end),urgency:card.classList.contains('soon')?'soon':null,
+      captionNode:summary.classList.contains('deadline-activation')?null:summary.firstElementChild,
+      labelNode:summary.lastElementChild
+    };
+  });
+  refreshDeadlines();
   observeTileTags();
   if($('#tags-dialog').open && !tagDrag && !tagOrderSaving)renderManagedTags();
   syncCompletions();
@@ -578,7 +626,7 @@ function renderStats(){
   const completed=data.statistics ?? data.tasks.filter(t=>t.status==='completed'&&t.closedAt);
   const week=Array.from({length:7},(_,i)=>{const date=new Date();date.setDate(date.getDate()-6+i);const key=dateKey(date);return {label:date.toLocaleDateString('ru',{weekday:'short'}),count:completed.filter(t=>dateKey(new Date(t.closedAt))===key).length};});
   const total=week.reduce((sum,d)=>sum+d.count,0),max=Math.max(1,...week.map(d=>d.count));
-  const dated=completed.filter(t=>t.due);const onTime=dated.filter(t=>dateKey(new Date(t.closedAt))<=t.due).length;const percent=dated.length?Math.round(onTime/dated.length*100):0;
+  const dated=completed.filter(t=>t.due);const onTime=dated.filter(completedOnTime).length;const percent=dated.length?Math.round(onTime/dated.length*100):0;
   const monday=weekMonday();
   const upcomingWeeks=Array.from({length:3},(_,index)=>{
     const start=new Date(monday);start.setDate(start.getDate()+index*7);
@@ -694,6 +742,7 @@ function openTask(task=null){
   fields.title.value=task?.title||'';
   fields.description.value=task?.description||'';
   fields.due.value=task?.due||'';
+  [fields.dueHour.value,fields.dueMinute.value]=(task?.dueTime??'24:00').split(':');
   fields.activeBeforeDays.value=task?.activeBeforeDays??'';
   fields.repeat.value=task?.repeat?(task.repeat.every===1?task.repeat.unit:'custom'):'none';
   fields.every.value=task?.repeat?.every||2;
@@ -702,6 +751,7 @@ function openTask(task=null){
   renderDrafts(task?.tags || [...selectedTags]);
   updateCounters('task');
   syncDurationFromDate();
+  syncDueTime();
   repeatChange();
   $('#task-dialog').showModal();
   $('.task-form-body').scrollTop=0;
@@ -734,6 +784,479 @@ function syncDateFromDuration(){
   }
   fields.due.value=new Date(targetDay*86400000).toISOString().slice(0,10);
 }
+const deadlineFields=$('#task-form').elements;
+function setupDayTip(field){
+  const tip=field.querySelector('.day-tip');
+  let timer,x,y;
+  function position(){
+    const width=tip.offsetWidth,height=tip.offsetHeight;
+    const left=x+width+22<=innerWidth?x+14:x-width-14;
+    const top=y+height+26<=innerHeight?y+18:y-height-10;
+    tip.style.left=Math.max(8,Math.min(left,innerWidth-width-8))+'px';
+    tip.style.top=Math.max(8,top)+'px';
+  }
+  function hide(){
+    clearTimeout(timer);
+    if(tip.matches(':popover-open'))tip.hidePopover();
+  }
+  field.addEventListener('pointerenter',event=>{
+    if(event.pointerType==='touch' || event.buttons)return;
+    x=event.clientX;y=event.clientY;
+    timer=setTimeout(()=>{
+      if(!field.matches(':hover') || !$('#task-dialog').open)return;
+      tip.showPopover();
+      position();
+    },300);
+  });
+  field.addEventListener('pointermove',event=>{
+    x=event.clientX;y=event.clientY;
+    if(tip.matches(':popover-open'))position();
+  });
+  field.addEventListener('pointerleave',hide);
+  field.addEventListener('pointerdown',hide);
+  $('.task-form-body').addEventListener('scroll',hide);
+  $('#task-dialog').addEventListener('keydown',hide);
+  $('#task-dialog').addEventListener('close',hide);
+  window.addEventListener('resize',hide);
+}
+const dayControls=Array.from(document.querySelectorAll('.day-control'),control=>{
+  setupDayTip(control.closest('.day-field'));
+  const input=control.querySelector('input'),clear=control.querySelector('.day-clear');
+  const up=control.querySelector('.day-up'),down=control.querySelector('.day-down');
+  const notify=()=>input.dispatchEvent(new Event('input',{bubbles:true}));
+  input.addEventListener('focus',()=>input.select());
+  input.addEventListener('click',()=>input.select());
+  up.onclick=()=>{input.stepUp();notify();};
+  down.onclick=()=>{input.stepDown();notify();};
+  clear.onclick=()=>{
+    input.value='';
+    input.focus({preventScroll:true});
+    notify();
+  };
+  return {input,clear,down};
+});
+function bindPickerPosition(popup,anchor){
+  function position(){
+    if(!popup.matches(':popover-open'))return;
+    const rect=anchor.getBoundingClientRect();
+    const {offsetWidth:width,offsetHeight:height}=popup;
+    const {clientWidth,clientHeight}=document.documentElement;
+    const below=clientHeight-rect.bottom;
+    const top=below>=height+12 || below>=rect.top?rect.bottom+6:rect.top-height-6;
+    const left=width+48>clientWidth?(clientWidth-width)/2:rect.left;
+    popup.style.left=Math.max(6,Math.min(left,clientWidth-width-6))+'px';
+    popup.style.top=Math.max(6,Math.min(top,clientHeight-height-6))+'px';
+  }
+  window.addEventListener('resize',position);
+  $('.task-form-body').addEventListener('scroll',position);
+  return position;
+}
+
+function setupTimeGrid(trigger,values,columns){
+  const grid=document.getElementById(trigger.getAttribute('popovertarget'));
+  grid.style.setProperty('--columns',columns);
+  const tiles=values.map((value,index)=>{
+    const tile=document.createElement('button');
+    tile.type='button';
+    tile.tabIndex=-1;
+    tile.textContent=tile.value=String(value).padStart(2,'0');
+    tile.onclick=()=>{
+      trigger.value=tile.value;
+      syncDueTime();
+      grid.hidePopover();
+      trigger.focus({preventScroll:true});
+    };
+    tile.onkeydown=event=>{
+      if(event.key==='Tab'){grid.hidePopover();return;}
+      const step={ArrowLeft:-1,ArrowRight:1,ArrowUp:-columns,ArrowDown:columns}[event.key];
+      if(!step)return;
+      event.preventDefault();
+      tiles[index+step]?.focus();
+    };
+    return tile;
+  });
+  grid.append(...tiles);
+  const position=bindPickerPosition(grid,trigger);
+  grid.addEventListener('toggle',event=>{
+    if(event.newState!=='open')return;
+    position();
+    for(const tile of tiles)tile.setAttribute('aria-pressed',String(tile.value===trigger.value));
+    // Older tasks can have minutes between the new five-minute choices.
+    const selected=tiles.find(tile=>tile.value===trigger.value);
+    (selected??tiles[0]).focus({preventScroll:true});
+  });
+}
+setupTimeGrid(deadlineFields.dueHour,Array.from({length:25},(_,i)=>24-i),5);
+setupTimeGrid(deadlineFields.dueMinute,Array.from({length:12},(_,i)=>i*5),4);
+
+function setupCalendar(input){
+  const popup=$('#due-calendar'),trigger=$('#open-calendar');
+  const period=$('#calendar-period'),prev=$('#calendar-prev'),next=$('#calendar-next');
+  const dates=$('#calendar-dates'),position=bindPickerPosition(popup,input);
+  const dayCount=$('#calendar-days');
+  const view=dates.parentElement;
+  const months=Array.from({length:12},(_,i)=>{
+    const name=new Date(2000,i,1).toLocaleDateString('ru-RU',{month:'long'});
+    return name[0].toUpperCase()+name.slice(1);
+  });
+  const fullDate=new Intl.DateTimeFormat('ru-RU',{dateStyle:'full'});
+  const minYear=Number(input.min.slice(0,4)),maxYear=Number(input.max.slice(0,4));
+  const firstMonday=weekMonday(input.min),lastMonday=weekMonday(input.max.slice(0,7)+'-01');
+  const visibleWeeks=6,bufferWeeks=18,lastWeek=weeksBetween(firstMonday,lastMonday);
+  let cursor,choosingMonth,gridStart,topWeek,recenterTimer,coveredMonth;
+  let scrollGoal=null,scrollFrame;
+
+  function shiftDays(date,days){
+    const result=new Date(date);
+    result.setDate(result.getDate()+days);
+    return result;
+  }
+  function weeksBetween(a,b){
+    return (dayNumber(dateKey(b))-dayNumber(dateKey(a)))/7;
+  }
+
+  function choose(key){
+    popup.hidePopover();
+    input.value=key;
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+    trigger.focus({preventScroll:true});
+  }
+  function moveMonth(delta,focus){
+    // Repeated clicks advance from the requested month, even partway through a scroll.
+    const base=scrollGoal?.date??cursor;
+    const target=new Date(base.getFullYear(),base.getMonth()+delta,1,12);
+    const lastDay=new Date(target.getFullYear(),target.getMonth()+1,0).getDate();
+    target.setDate(Math.min(base.getDate(),lastDay));
+    if(target.getFullYear()<minYear || target.getFullYear()>maxYear)return;
+    if(!choosingMonth && !view.classList.contains('months') && Math.abs(delta)===1 && !reducedMotion.matches){
+      scrollToMonth(target,focus);
+      return;
+    }
+    cursor=target;
+    renderCalendar(focus,Math.sign(delta));
+  }
+  function scrollToMonth(target,focus){
+    const monday=weekMonday(dateKey(target).slice(0,7)+'-01');
+    scrollToWeek(weeksBetween(firstMonday,monday),target,focus);
+  }
+  function setActiveDay(day,focus,preventScroll=true){
+    const changed=cursor.getMonth()!==day.getMonth() || cursor.getFullYear()!==day.getFullYear();
+    const direction=Math.sign(day-cursor);
+    cursor=day;
+    const cell=dates.querySelector('[data-date="'+dateKey(day)+'"]');
+    if(!cell){renderCalendar(focus);return false;}
+    dates.querySelector('[tabindex="0"]').tabIndex=-1;
+    cell.tabIndex=0;
+    if(focus)cell.focus({preventScroll});
+    if(changed){
+      updateHeader();
+      markActiveMonth();
+      if(scrollGoal?.date && !reducedMotion.matches)animatePeriod(direction);
+    }
+    return true;
+  }
+  function updateHeader(){
+    const year=cursor.getFullYear(),month=cursor.getMonth();
+    period.textContent=choosingMonth?String(year):months[month]+' '+year;
+    period.title=choosingMonth?'Вернуться к дням':'Выбрать месяц';
+    prev.setAttribute('aria-label',choosingMonth?'Предыдущий год':'Предыдущий месяц');
+    next.setAttribute('aria-label',choosingMonth?'Следующий год':'Следующий месяц');
+    prev.disabled=year===minYear && (choosingMonth || month===0);
+    next.disabled=year===maxYear && (choosingMonth || month===11);
+  }
+  function renderMonths(){
+    const year=cursor.getFullYear(),month=cursor.getMonth();
+    const cells=months.map((name,i)=>{
+      const cell=document.createElement('button');
+      cell.type='button';
+      cell.textContent=name;
+      cell.tabIndex=i===month?0:-1;
+      cell.setAttribute('aria-pressed',String(input.value.startsWith(year+'-'+String(i+1).padStart(2,'0')+'-')));
+      cell.onclick=()=>{choosingMonth=false;moveMonth(i-month,true);};
+      return cell;
+    });
+    dates.replaceChildren(...cells);
+  }
+  function markActiveMonth(){
+    const month=dateKey(cursor).slice(0,7);
+    for(const cell of dates.children){
+      cell.classList.toggle('other-month',!cell.dataset.date.startsWith(month));
+    }
+  }
+  function showDayCount(key=input.value){
+    const count=key?days(key):null;
+    dayCount.value=key?`${count} ${dayUnit(Math.abs(count))}`:'—';
+    dayCount.classList.toggle('preview',key!==input.value);
+  }
+  dates.addEventListener('pointerover',event=>{
+    if(event.pointerType==='touch')return;
+    const cell=event.target.closest('button[data-date]');
+    showDayCount(cell && !cell.disabled?cell.dataset.date:input.value);
+  });
+  dates.addEventListener('pointerleave',()=>showDayCount());
+  function weekHeight(){
+    // The popover scales on entry. Use layout units, independent of that transform.
+    const style=getComputedStyle(dates);
+    return (parseFloat(style.height)+parseFloat(style.rowGap))/visibleWeeks;
+  }
+  // Keep a few months on either side of the visible weeks for wheel and touch scrolling.
+  function renderWeeks(monday,offset=0){
+    const today=dateKey(),focusedDay=dateKey(cursor);
+    const due=input.value;
+    const [rangeStart,rangeEnd]=due<today?[due,today]:[today,due];
+    gridStart=new Date(Math.max(firstMonday,shiftDays(monday,-7*bufferWeeks)));
+    const last=new Date(Math.min(lastMonday,shiftDays(monday,7*bufferWeeks)));
+    topWeek=weeksBetween(gridStart,monday);
+    const count=(weeksBetween(gridStart,last)+visibleWeeks)*7;
+    const cells=Array.from({length:count},(_,i)=>{
+      const day=shiftDays(gridStart,i),key=dateKey(day);
+      const cell=document.createElement('button');
+      cell.type='button';
+      cell.dataset.date=key;
+      cell.textContent=day.getDate();
+      cell.disabled=day.getFullYear()>maxYear;
+      cell.tabIndex=key===focusedDay?0:-1;
+      cell.setAttribute('aria-label',fullDate.format(day));
+      cell.setAttribute('aria-pressed',String(key===due));
+      if(key===today)cell.setAttribute('aria-current','date');
+      if(due && due!==today && key>=rangeStart && key<=rangeEnd && !cell.disabled){
+        cell.dataset.range=key===rangeStart?'start':key===rangeEnd?'end':'inside';
+      }
+      cell.onclick=()=>choose(key);
+      return cell;
+    });
+    dates.replaceChildren(...cells);
+    markActiveMonth();
+    dates.scrollTop=topWeek*weekHeight()+offset;
+  }
+  function stopScroll(){
+    cancelAnimationFrame(scrollFrame);
+    scrollGoal=null;
+    dates.classList.remove('auto-scrolling');
+  }
+  function scrollToWeek(target,date=null,focus=false){
+    clearTimeout(recenterTimer);
+    cancelAnimationFrame(scrollFrame);
+    const height=weekHeight();
+    const start=weeksBetween(firstMonday,gridStart)+dates.scrollTop/height;
+    const end=Math.max(0,Math.min(lastWeek,target));
+    const distance=end-start;
+    const duration=date?320:175;
+    // On long trips, skip whole weeks at peak speed so the grid keeps its pixel offset
+    // and still decelerates through the weeks immediately around the destination.
+    const skip=date && Math.abs(distance)>bufferWeeks
+      ? Math.trunc(distance)-Math.sign(distance)*bufferWeeks : 0;
+    let rebased=false;
+    scrollGoal={week:end,date,focus};
+    // Keyboard selection must already point at the destination if Enter is pressed mid-scroll.
+    if(focus && !setActiveDay(date,true))return;
+    dates.classList.add('auto-scrolling');
+    const began=performance.now();
+    function tick(now){
+      const progress=reducedMotion.matches || Math.abs(distance)*height<1?1:Math.max(0,Math.min(1,(now-began)/duration));
+      const eased=date?progress*progress*(3-2*progress):1-(1-progress)**3;
+      const week=start+(distance-skip)*eased+(eased>=.5?skip:0);
+      if(skip && eased>=.5 && !rebased){
+        clearTimeout(recenterTimer);
+        const monday=shiftDays(firstMonday,Math.round(week)*7);
+        cursor=shiftDays(monday,visibleWeeks*7/2);
+        renderWeeks(monday,(week-Math.round(week))*height);
+        updateHeader();
+        rebased=true;
+      }
+      dates.scrollTop=(week-weeksBetween(firstMonday,gridStart))*height;
+      if(progress<1){scrollFrame=requestAnimationFrame(tick);return;}
+      stopScroll();
+      if(date && !focus)setActiveDay(date,document.activeElement===$('#calendar-today'));
+    }
+    tick(began);
+  }
+  popup.addEventListener('wheel',event=>{
+    if(choosingMonth || !gridStart || event.ctrlKey || !event.deltaY)return;
+    event.preventDefault();
+    const current=scrollGoal?.week??(weeksBetween(firstMonday,gridStart)+Math.round(dates.scrollTop/weekHeight()));
+    scrollToWeek(current+Math.sign(event.deltaY));
+  },{passive:false});
+  dates.addEventListener('pointerdown',stopScroll);
+  window.addEventListener('resize',()=>{
+    if(choosingMonth || !gridStart || !popup.matches(':popover-open'))return;
+    const row=scrollGoal===null?topWeek:scrollGoal.week-weeksBetween(firstMonday,gridStart);
+    dates.scrollTop=row*weekHeight();
+    stopScroll();
+  });
+
+  function animatePeriod(direction){
+    period.animate([{opacity:.3,translate:'0 '+direction*10+'px'},{opacity:1,translate:'0 0'}],
+      {duration:230,easing:'cubic-bezier(.22,.75,.24,1)'});
+  }
+  function animateChange(direction,slideTime){
+    const switching=view.classList.contains('months')!==choosingMonth;
+    const old=view.cloneNode(false);
+    old.classList.add('outgoing');
+    old.inert=true;
+    const copy=dates.cloneNode(false);
+    copy.removeAttribute('id');
+    const first=view.classList.contains('months')?0:topWeek*7;
+    for(const cell of Array.from(dates.children).slice(first,first+visibleWeeks*7)){
+      copy.append(cell.cloneNode(true));
+    }
+    old.append(view.firstElementChild.cloneNode(true),copy);
+    view.before(old);
+    const timing={duration:switching?290:200,easing:'cubic-bezier(.22,.75,.24,1)'};
+    if(switching){
+      // Only the month panel moves. The dates underneath stay fully visible and still.
+      const panel=choosingMonth?view:old;
+      const slide=panel.animate([{transform:'translateY(-100%)'},{transform:'none'}],
+        {...timing,id:'month-panel',direction:choosingMonth?'normal':'reverse',fill:choosingMonth?'none':'forwards'});
+      if(slideTime!=null)slide.currentTime=timing.duration-slideTime;
+      slide.onfinish=slide.oncancel=()=>old.remove();
+      return;
+    }
+    const shift=step=>'translateY('+step*32+'px)';
+    const exit=old.animate([{opacity:1,transform:'none'},{opacity:0,transform:shift(-direction)}],timing);
+    exit.onfinish=exit.oncancel=()=>old.remove();
+    view.animate([{opacity:0,transform:shift(direction)},{opacity:1,transform:'none'}],timing);
+    animatePeriod(direction);
+  }
+  function renderCalendar(focus,direction=null){
+    stopScroll();
+    clearTimeout(recenterTimer);
+    // Reverse a quick second click from the panel's current position.
+    const slideTime=popup.querySelector('.calendar-view.months')?.getAnimations()
+      .find(animation=>animation.id==='month-panel')?.currentTime;
+    popup.querySelector('.outgoing')?.remove();
+    for(const animation of view.getAnimations())animation.cancel();
+    if(direction!==null && !reducedMotion.matches)animateChange(direction,slideTime);
+    view.classList.toggle('months',choosingMonth);
+    popup.classList.toggle('choosing-month',choosingMonth);
+    updateHeader();
+    showDayCount();
+    if(choosingMonth)renderMonths();
+    else{
+      const month=dateKey(cursor).slice(0,7);
+      renderWeeks(coveredMonth?.month===month?coveredMonth.monday:weekMonday(month+'-01'));
+      coveredMonth=null;
+    }
+    position();
+    if(focus)dates.querySelector('[tabindex="0"]').focus({preventScroll:true});
+  }
+  dates.addEventListener('scroll',()=>{
+    if(choosingMonth || !popup.matches(':popover-open') || !gridStart)return;
+    const height=weekHeight();
+    const lastRow=dates.childElementCount/7-visibleWeeks;
+    const row=Math.min(lastRow,Math.max(0,Math.round(dates.scrollTop/height)));
+    clearTimeout(recenterTimer);
+    // Keep the same visible dates when shifting the buffer during a long wheel gesture.
+    if((row<=bufferWeeks-visibleWeeks && gridStart>firstMonday) ||
+       (lastRow-row<=bufferWeeks-visibleWeeks && shiftDays(gridStart,lastRow*7)<lastMonday)){
+      recenterTimer=setTimeout(()=>{
+        if(!popup.matches(':popover-open'))return;
+        const focus=dates.contains(document.activeElement);
+        renderWeeks(shiftDays(gridStart,row*7),dates.scrollTop-row*weekHeight());
+        if(focus)dates.querySelector('[tabindex="0"]').focus({preventScroll:true});
+      },scrollGoal===null?100:0);
+    }
+    if(row===topWeek)return;
+    topWeek=row;
+    if(scrollGoal?.focus)return;
+    const monday=shiftDays(gridStart,row*7);
+    const middle=shiftDays(monday,visibleWeeks*7/2);
+    const activeChanged=cursor.getMonth()!==middle.getMonth() || cursor.getFullYear()!==middle.getFullYear();
+    if(activeChanged || cursor<monday || cursor>=shiftDays(monday,visibleWeeks*7)){
+      setActiveDay(middle,dates.contains(document.activeElement));
+    }
+  });
+  popup.addEventListener('toggle',event=>{
+    if(event.newState!=='open'){
+      stopScroll();
+      clearTimeout(recenterTimer);
+      coveredMonth=null;
+      return;
+    }
+    choosingMonth=false;
+    cursor=new Date((input.value && input.validity.valid?input.value:dateKey())+'T12:00:00');
+    renderCalendar(document.activeElement!==input);
+  });
+  input.onclick=event=>{
+    event.preventDefault();
+    if(!popup.matches(':popover-open'))trigger.click();
+  };
+  input.onkeydown=event=>{
+    if(event.key==='ArrowDown' && event.altKey){
+      event.preventDefault();
+      trigger.focus();
+      if(!popup.matches(':popover-open'))trigger.click();
+      else renderCalendar(true);
+    }
+  };
+  input.addEventListener('input',()=>{if(popup.matches(':popover-open'))popup.hidePopover();});
+  prev.onclick=()=>moveMonth(choosingMonth?-12:-1,false);
+  next.onclick=()=>moveMonth(choosingMonth?12:1,false);
+  period.onclick=()=>{
+    if(!choosingMonth)coveredMonth={month:dateKey(cursor).slice(0,7),monday:shiftDays(gridStart,topWeek*7)};
+    choosingMonth=!choosingMonth;
+    renderCalendar(true,0);
+  };
+  $('#calendar-today').onclick=()=>{
+    if(choosingMonth){
+      choosingMonth=false;
+      renderCalendar(false,0);
+    }
+    scrollToMonth(new Date(dateKey()+'T12:00:00'),false);
+  };
+  $('#calendar-clear').onclick=()=>choose('');
+  dates.onkeydown=event=>{
+    const columns=choosingMonth?3:7;
+    const step={ArrowLeft:-1,ArrowRight:1,ArrowUp:-columns,ArrowDown:columns}[event.key];
+    if(step){
+      event.preventDefault();
+      if(choosingMonth){moveMonth(step,true);return;}
+      const day=new Date(cursor);
+      day.setDate(day.getDate()+step);
+      if(day.getFullYear()<minYear || day.getFullYear()>maxYear)return;
+      if(day.getMonth()!==cursor.getMonth())scrollToMonth(day,true);
+      else{
+        if(scrollGoal?.focus)scrollGoal.date=day;
+        else stopScroll();
+        setActiveDay(day,true,Boolean(scrollGoal));
+      }
+    }else if(event.key==='PageUp' || event.key==='PageDown'){
+      event.preventDefault();
+      moveMonth((event.key==='PageUp'?-1:1)*(choosingMonth || event.shiftKey?12:1),true);
+    }
+  };
+}
+setupCalendar(deadlineFields.due);
+
+function deadlineHintLine(label,timestamp){
+  const date=new Date(timestamp);
+  const time=date.getHours()+':'+String(date.getMinutes()).padStart(2,'0');
+  const weekday=date.toLocaleDateString('ru-RU',{weekday:'long'});
+  const day=date.toLocaleDateString('ru-RU',{day:'numeric',month:'short',year:'numeric'});
+  const line=document.createElement('div');
+  line.textContent=label+' ['+time+'] '+day+', '+weekday[0].toUpperCase()+weekday.slice(1);
+  return line;
+}
+function syncDueTime(){
+  const {due,dueHour,dueMinute,activeBeforeDays}=deadlineFields;
+  for(const {input,clear,down} of dayControls){
+    clear.disabled=!input.value && !input.validity.badInput;
+    down.disabled=input.min!=='' && (!input.value || input.valueAsNumber<=Number(input.min));
+  }
+  dueHour.disabled=!due.value;
+  if(dueHour.value==='24')dueMinute.value='00';
+  dueMinute.disabled=!due.value || dueHour.value==='24';
+  $('#hour-value').textContent=dueHour.value;
+  $('#minute-value').textContent=dueMinute.value;
+  const hint=$('#deadline-hint');
+  if(!due.value || !due.validity.valid){hint.textContent='Бессрочная';return;}
+  const task={status:'active',due:due.value,dueTime:dueHour.value+':'+dueMinute.value,
+    activeBeforeDays:activeBeforeDays.validity.valid && activeBeforeDays.value?activeBeforeDays.valueAsNumber:null};
+  hint.replaceChildren(deadlineHintLine('Задача до',dueAt(task)));
+  const start=activationAt(task);
+  if(Number.isFinite(start))hint.prepend(deadlineHintLine('Активна с',start));
+}
+$('.deadline-fields').addEventListener('input',syncDueTime);
 $('#task-form').elements.due.addEventListener('input',syncDurationFromDate);
 $('#task-form').elements.durationDays.addEventListener('input',syncDateFromDuration);
 function repeatChange(){
@@ -1130,11 +1653,12 @@ function taskLayout(grid){
       if(element.matches('.subtask-body .tag-pill')){
         Object.assign(parts.get(element),{whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'});
       }
-      if(element.matches('.deadline small,.deadline strong,.deadline time,.subtask-count,.subtask-percent')){
+      if(element.matches('.deadline small,.deadline strong,.subtask-count,.subtask-percent')){
         parts.get(element).whiteSpace='nowrap';
       }
-      if(element.matches('.repeat-badge,.subtask-toggle')){
-        for(const label of element.querySelectorAll('.repeat-full,.repeat-short,.subtask-label,.subtask-icon')){
+      if(element.matches('.deadline time'))measure(element,rect,':scope > span');
+      if(element.matches('.subtask-toggle')){
+        for(const label of element.querySelectorAll('.subtask-label,.subtask-icon')){
           labels.set(label,getComputedStyle(label).opacity);
         }
       }
@@ -1362,20 +1886,10 @@ function animateTaskLayout(grid,before){
   };
   for(const [part,to] of after.parts){
     const from=before.parts.get(part);
-    if(!from){
-      if(part.matches('.deadline-summary small') && part.closest('.waiting')){
-        part.animate([{...to,opacity:0},{...to,opacity:1}],timing);
-      }
-      continue;
-    }
+    if(!from)continue;
     if(before.textBlocks.has(part) && after.textBlocks.has(part)){
       animateTextBlock(part,from,to,before.textBlocks.get(part),after.textBlocks.get(part),timing,toList);
     }else part.animate([from,to],timing);
-  }
-  for(const [part,from] of before.parts){
-    if(!after.parts.has(part) && part.matches('.waiting .deadline-summary small')){
-      part.animate([{...from,display:'block',opacity:1},{...from,display:'block',opacity:0}],timing);
-    }
   }
   for(const [row,pills] of after.tags){
     if(before.tags.has(row))animateTags(row,before.tags.get(row),pills,timing);
@@ -1469,6 +1983,14 @@ $('#direction').onclick=()=>{
 };
 const copyingTasks=new Set();
 $('#tasks').onclick=async event=>{
+  const trigger=event.target.closest('.task-menu summary');
+  if(trigger){
+    event.preventDefault();
+    const menu=trigger.parentElement;
+    if(menu.classList.contains('expanded'))closeTaskMenu(menu);
+    else openTaskMenu(menu);
+    return;
+  }
   if(event.target.closest('#empty-create'))return openTask();
   const button=event.target.closest('[data-action]');if(!button)return;
   const task=data.tasks.find(t=>t.id===button.closest('[data-id]').dataset.id);if(!task)return;
@@ -1502,13 +2024,13 @@ $('#tasks').onclick=async event=>{
     if(copyingTasks.has(task.id))return;
     copyingTasks.add(task.id);button.disabled=true;
     try{
-      const token=await api('/api/tasks','POST',{title:task.title,description:task.description,due:task.due,activeBeforeDays:task.activeBeforeDays??null,tags:[...task.tags],subtasks:resetSubtasks(task.subtasks),repeat:task.repeat?{...task.repeat}:null});
+      const token=await api('/api/tasks','POST',{title:task.title,description:task.description,due:task.due,dueTime:task.dueTime,activeBeforeDays:task.activeBeforeDays??null,tags:[...task.tags],subtasks:resetSubtasks(task.subtasks),repeat:task.repeat?{...task.repeat}:null});
       toast('Копия задачи создана',token);
     }catch(error){toast(error.message);}
     finally{copyingTasks.delete(task.id);button.disabled=false;}
     return;
   }
-  if(button.dataset.action==='delete'){openTaskDeletion(task);button.closest('details').open=false;return;}
+  if(button.dataset.action==='delete'){openTaskDeletion(task);closeTaskMenu(button.closest('details'));return;}
   if(button.dataset.action==='restore'){
     button.disabled=true;
     try{const token=await api(`/api/tasks/${task.id}`,'PATCH',{status:'active'});toast('Задача возвращена в активные',token);}
@@ -1517,8 +2039,8 @@ $('#tasks').onclick=async event=>{
   }
   if(pendingCompletions.get(task.id)?.saving)return;
   cancelCompletion(task.id);
-  if(button.dataset.action==='edit'){button.closest('details').open=false;return openTask(task);}
-  button.closest('details').open=false;
+  closeTaskMenu(button.closest('details'));
+  if(button.dataset.action==='edit')return openTask(task);
   cancellingTaskId=task.id;
   $('#cancel-task-description').textContent=`Задача «${task.title}» будет перенесена в отменённые.`;
   $('#cancel-task-error').textContent='';
@@ -1573,7 +2095,64 @@ $('#confirm-cancel-task').onclick=async()=>{
     $('#cancel-task-dialog').querySelectorAll('button:not(#toast button)').forEach(button=>button.disabled=false);
   }
 };
-document.addEventListener('click',event=>document.querySelectorAll('.task-menu[open]').forEach(menu=>{if(!menu.contains(event.target))menu.open=false;}));
+function positionTaskMenu(menu){
+  const popup=menu.querySelector('.menu-popup');
+  const trigger=menu.querySelector('summary').getBoundingClientRect();
+  const grid=$('#tasks');
+  const top=Math.max(0,$('.toolbar').getBoundingClientRect().bottom);
+  const bottom=getComputedStyle(grid).overflowY==='auto'
+    ? Math.min(innerHeight,grid.getBoundingClientRect().bottom) : innerHeight;
+  const above=trigger.top-top-6,below=bottom-trigger.bottom-6;
+  popup.style.maxHeight='';
+  const height=popup.offsetHeight;
+  const upwards=height>below && above>below;
+  menu.classList.toggle('opens-up',upwards);
+  const space=upwards?above:below;
+  if(height>space)popup.style.maxHeight=Math.max(0,space)+'px';
+}
+let menuPageY,menuGridY;
+function openTaskMenu(menu){
+  const popup=menu.querySelector('.menu-popup');
+  popup.inert=false;
+  if(!menu.open){
+    menu.open=true;
+    positionTaskMenu(menu);
+    // Resolve the initial transform on the chosen side before starting the transition.
+    popup.getBoundingClientRect();
+  }
+  menu.classList.add('expanded');
+  // Focus can queue a scroll event before the menu opens.
+  menuPageY=window.scrollY;
+  menuGridY=$('#tasks').scrollTop;
+}
+function closeTaskMenu(menu){
+  if(!menu || !menu.classList.contains('expanded'))return;
+  const popup=menu.querySelector('.menu-popup');
+  popup.inert=true;
+  menu.classList.remove('expanded');
+  // Closing <details> immediately would hide the popup before it can fade out.
+  const exit=popup.getAnimations().find(animation=>animation.transitionProperty==='opacity');
+  if(!exit){menu.open=false;return;}
+  const finish=()=>{
+    if(!menu.classList.contains('expanded'))menu.open=false;
+  };
+  exit.finished.then(finish,finish);
+}
+window.addEventListener('resize',()=>{
+  const menu=$('#tasks .task-menu.expanded');
+  if(menu)positionTaskMenu(menu);
+});
+function closeMenuOnScroll(){
+  const menu=$('#tasks .task-menu.expanded');
+  if(menu && (window.scrollY!==menuPageY || $('#tasks').scrollTop!==menuGridY))closeTaskMenu(menu);
+}
+window.addEventListener('scroll',closeMenuOnScroll);
+$('#tasks').addEventListener('scroll',closeMenuOnScroll);
+document.addEventListener('click',event=>{
+  for(const menu of document.querySelectorAll('.task-menu.expanded')){
+    if(!menu.contains(event.target))closeTaskMenu(menu);
+  }
+});
 $('#task-form').onsubmit=async event=>{
   event.preventDefault();
   const form=event.target,button=form.querySelector('[type=submit]'),fields=form.elements;
@@ -1581,6 +2160,7 @@ $('#task-form').onsubmit=async event=>{
   const repeat=mode==='none'?null:mode==='custom'?{every:Number(fields.every.value),unit:fields.unit.value}:{every:1,unit:mode};
   const input={
     title:fields.title.value,description:fields.description.value,due:fields.due.value||null,
+    dueTime:fields.due.value?fields.dueHour.value+':'+fields.dueMinute.value:null,
     activeBeforeDays:fields.activeBeforeDays.value===''?null:fields.activeBeforeDays.valueAsNumber,
     repeat,tags:selectedIn('#task-form'),subtasks:draftSubtasks
   };
@@ -1614,6 +2194,18 @@ $('#tag-form').onsubmit=async event=>{
   finally{button.disabled=false;}
 };
 let cleanupAction=null, cleanupTimer=null, cleanupReadyAt=0, cleanupBusy=false;
+const paletteOptions=Array.from($('#deadline-palette').querySelectorAll('input'));
+function applyPalette(value){
+  const option=paletteOptions.find(input=>input.value===value)??paletteOptions[0];
+  option.checked=true;
+  document.body.dataset.palette=option.value;
+}
+try{applyPalette(localStorage.getItem('tasks-palette'));}catch{applyPalette(null);}
+$('#deadline-palette').onchange=event=>{
+  const value=event.target.value;
+  applyPalette(value);
+  try{localStorage.setItem('tasks-palette',value);}catch{toast('Палитра применена, но браузер не разрешил сохранить выбор');}
+};
 $('#dark-theme').checked=document.documentElement.dataset.theme==='dark';
 $('#dark-theme').onchange=event=>{
   const theme=event.target.checked?'dark':'light';
@@ -1621,6 +2213,7 @@ $('#dark-theme').onchange=event=>{
   try{localStorage.setItem('tasks-theme',theme);}catch{toast('Тема применена, но браузер не разрешил сохранить выбор');}
 };
 window.addEventListener('storage',event=>{
+  if(event.key==='tasks-palette' || event.key===null)applyPalette(event.newValue);
   if(event.key===collapsedKey || event.key===null){
     collapsedTasks=loadCollapsedTasks();
     if(!filteringByTags())document.querySelectorAll('#tasks .subtask-toggle').forEach(button=>{
@@ -1709,4 +2302,6 @@ $('#confirm-cleanup').onclick=async()=>{
   }
 };
 try{await api('/api/data','GET');}catch(error){$('#tasks').innerHTML='<div class="empty"><h2>Нет связи с сервером</h2><p>Запустите сервер командой npm start и обновите страницу.</p><button class="primary" onclick="location.reload()">Попробовать снова</button></div>';toast(error.message);}
-setInterval(render,60000);
+document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden && nextRefresh)render();
+});

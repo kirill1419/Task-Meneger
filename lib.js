@@ -19,13 +19,89 @@ export function nextDue(task, today = dateKey()) {
   if (!validDate(result)) throw new Error('Следующая дата выходит за допустимый диапазон');
   return result;
 }
-export function daysUntilActivation(task, today = dateKey()) {
-  if (task.status !== 'active' || !task.due || task.activeBeforeDays == null) return 0;
-  const remaining = (Date.parse(task.due + 'T00:00:00Z') - Date.parse(today + 'T00:00:00Z')) / 86400000;
-  return Math.max(0, remaining - task.activeBeforeDays);
+export function validTime(value) {
+  return value === '24:00' || (typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value));
 }
-export function isWaiting(task, today = dateKey()) {
-  return daysUntilActivation(task, today) > 0;
+
+// Local ISO time 24:00 is midnight at the end of the selected date.
+export function dueAt(task) {
+  return Date.parse(task.due+'T'+(task.dueTime ?? '24:00')+':00');
+}
+
+export function activationAt(task) {
+  if (task.status !== 'active' || !task.due || task.activeBeforeDays == null) return null;
+  const start = new Date(dueAt(task));
+  start.setDate(start.getDate() - task.activeBeforeDays);
+  return start.getTime();
+}
+
+// Older databases counted an extra day. Version 2 also used to allow zero.
+export function migrateActivationDays(db) {
+  const legacy = db.activationDaysVersion !== 2;
+  for (const task of db.tasks) {
+    const days = task?.activeBeforeDays;
+    if (!Number.isSafeInteger(days) || days < 0) continue;
+    if (legacy) task.activeBeforeDays = Math.min(Number.MAX_SAFE_INTEGER, days + 1);
+    else if (days === 0) task.activeBeforeDays = 1;
+    db.activationDaysVersion = 2;
+  }
+  return db;
+}
+
+function localDate(value) {
+  return typeof value === 'string' && validDate(value) ? new Date(value+'T00:00:00') : new Date(value);
+}
+export function isWaiting(task, now = Date.now()) {
+  const start = activationAt(task);
+  return start !== null && start > (typeof now === 'string' ? localDate(now) : now);
+}
+export function daysUntilActivation(task, now = new Date()) {
+  const start = activationAt(task);
+  const remaining = start - localDate(now);
+  return start !== null && remaining > 0 ? Math.floor(remaining / dayMs) : 0;
+}
+
+const dayMs = 86400000;
+
+// The final three days use the exact deadline, including the selected time.
+export function deadlineUrgency(ms) {
+  if (ms < dayMs) return 'urgent';
+  if (ms < 2*dayMs) return 'due-48h';
+  if (ms < 3*dayMs) return 'due-72h';
+  return 'soon';
+}
+
+export function dayUnit(n) {
+  if (n%10 === 1 && n%100 !== 11) return 'день';
+  if (n%10 >= 2 && n%10 <= 4 && (n%100 < 12 || n%100 > 14)) return 'дня';
+  return 'дней';
+}
+
+export function countdown(ms) {
+  if (ms >= dayMs) {
+    const days = Math.floor(ms / dayMs);
+    const unit = dayUnit(days);
+    return {caption:unit === 'день' ? 'Остался' : 'Осталось', label:days+' '+unit};
+  }
+  if (ms <= 0) return {caption:'', label:'Просрочено'};
+  const minutes = Math.floor(ms / 60000);
+  const hours = Math.floor(minutes / 60);
+  const seconds = Math.floor(ms / 1000) % 60;
+  let label;
+  if (hours >= 10) label = hours + (hours === 21 ? ' час' : hours >= 22 ? ' часа' : ' часов');
+  else if (hours) label = hours+'ч '+minutes%60+'м';
+  else if (minutes >= 10) label = minutes+' мин';
+  else if (minutes) label = minutes+'м '+seconds+'с';
+  else label = Math.max(1,seconds)+' сек';
+  return {caption:hours === 21 ? 'Остался' : 'Осталось', label};
+}
+
+export function completedOnTime(task) {
+  return Boolean(task.due) && Date.parse(task.closedAt) < dueAt(task);
+}
+export function completionRecord(task) {
+  const {id:taskId,createdAt,closedAt,due,dueTime}=task;
+  return {taskId,createdAt,closedAt,due,dueTime};
 }
 export function taskInput(input, tags) {
   const title = typeof input.title === 'string' ? input.title.trim() : '';
@@ -33,13 +109,15 @@ export function taskInput(input, tags) {
   if (typeof input.description !== 'string' || input.description.length > 2048) throw new Error('Описание: максимум 2048 символов');
   const due = input.due || null;
   if (due && !validDate(due)) throw new Error('Некорректная дата');
+  if (input.dueTime != null && !validTime(input.dueTime)) throw new Error('Время сдачи должно быть от 00:00 до 24:00');
+  const dueTime = due ? (input.dueTime ?? '24:00') : null;
   if (!Array.isArray(input.tags) || input.tags.some(id=>!tags.some(tag=>tag.id===id))) throw new Error('Выберите существующие теги');
   const repeat = input.repeat;
   if (repeat && (!Number.isInteger(repeat.every) || repeat.every<1 || repeat.every>365 || !['days','weeks','months'].includes(repeat.unit))) throw new Error('Некорректный интервал повторения');
   const activeBeforeDays = input.activeBeforeDays ?? null;
-  if (activeBeforeDays !== null && (!Number.isSafeInteger(activeBeforeDays) || activeBeforeDays < 0)) throw new Error('Активна за: введите целое неотрицательное число дней');
+  if (activeBeforeDays !== null && (!Number.isSafeInteger(activeBeforeDays) || activeBeforeDays < 1)) throw new Error('Активна за: введите целое число дней от 1');
   const subtasks=readSubtasks(input.subtasks,tags);
-  return {title,subtasks,activeBeforeDays,description:input.description.trim(),due,tags:[...new Set(input.tags)],repeat:repeat ? {every:repeat.every,unit:repeat.unit} : null};
+  return {title,subtasks,activeBeforeDays,description:input.description.trim(),due,dueTime,tags:[...new Set(input.tags)],repeat:repeat ? {every:repeat.every,unit:repeat.unit} : null};
 }
 
 // Keep explicit tags separate so removing a child never removes a parent's own tag.
@@ -95,7 +173,7 @@ function completeTask(db,task){
   }
   task.status='completed';
   task.closedAt=new Date().toISOString();
-  db.statistics.push({taskId:task.id,createdAt:task.createdAt,closedAt:task.closedAt,due:task.due});
+  db.statistics.push(completionRecord(task));
   if(task.repeat){
     const {checkedOnCompletion,...fields}=task;
     db.tasks.push({...fields,id:crypto.randomUUID(),subtasks:resetSubtasks(items),due:nextDue(task),
@@ -106,6 +184,7 @@ function completeTask(db,task){
 export function saveTask(db,input,task=null){
   if(task && task.status!=='active')throw new Error('Задача уже закрыта');
   const fields=taskInput({...input,subtasks:input.subtasks===undefined?task?.subtasks:input.subtasks},db.tags);
+  if(fields.activeBeforeDays!=null)db.activationDaysVersion=2;
   if(!task){
     task={id:crypto.randomUUID(),status:'active',createdAt:new Date().toISOString(),closedAt:null};
     db.tasks.push(task);

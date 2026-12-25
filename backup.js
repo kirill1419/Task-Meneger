@@ -1,4 +1,4 @@
-import {taskInput,validDate} from './lib.js';
+import {taskInput,validDate,validTime,migrateActivationDays} from './lib.js';
 
 export function validateBackup(value){
   const fail=()=>{throw new Error('Некорректная база данных: проверьте задачи, теги и статистику');};
@@ -13,6 +13,12 @@ export function validateBackup(value){
     if(names.has(name))fail();names.add(name);tagIds.add(tag.id);
   }
   const tasks=structuredClone(value.tasks);
+  const result={tasks,tags:structuredClone(value.tags)};
+  if(value.activationDaysVersion!==undefined){
+    if(value.activationDaysVersion!==2)fail();
+    result.activationDaysVersion=2;
+  }
+  migrateActivationDays(result);
   for(const task of tasks){
     if(!object(task) || !id(task.id) || taskIds.has(task.id) || !['active','completed','cancelled'].includes(task.status) || !timestamp(task.createdAt))fail();
     if(task.status==='active' ? task.closedAt!==null : !timestamp(task.closedAt))fail();
@@ -36,11 +42,11 @@ export function validateBackup(value){
   if(value.statistics!==undefined){
     if(!Array.isArray(value.statistics))fail();
     for(const record of value.statistics){
+      if(record?.dueTime != null && !validTime(record.dueTime))fail();
       if(!object(record) || !timestamp(record.createdAt) || !timestamp(record.closedAt) || (record.due!==null && !validDate(record.due)) || (record.taskId!==undefined && !id(record.taskId)))fail();
     }
   }
   if(value.statisticsResetAt!==undefined && !timestamp(value.statisticsResetAt))fail();
-  const result={tasks,tags:structuredClone(value.tags)};
   if(value.statistics!==undefined)result.statistics=structuredClone(value.statistics);
   if(value.statisticsResetAt!==undefined)result.statisticsResetAt=value.statisticsResetAt;
   return result;
