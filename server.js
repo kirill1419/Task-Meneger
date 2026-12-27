@@ -3,10 +3,12 @@ import {readFile,writeFile,mkdir,rename} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {saveTask,updateTask,taskTagIds,dateKey,completionRecord,migrateActivationDays} from './lib.js';
+import {saveTask,updateTask,taskTagIds,dateKey,completionRecord,migrateActivationDays,maxTimerSeconds} from './lib.js';
 import {validateBackup} from './backup.js';
 const root = path.dirname(fileURLToPath(import.meta.url));
-const database = process.env.DB_FILE || path.join(root,'data/db.json');
+// In the repository/ layout, keep local data alongside the source folder.
+const projectRoot = path.basename(root).toLowerCase()==='repository' ? path.dirname(root) : root;
+const database = process.env.DB_FILE || path.join(projectRoot,'data','db.json');
 await mkdir(path.dirname(database),{recursive:true});
 let db;
 try { db=JSON.parse(await readFile(database,'utf8')); } catch(error) {
@@ -28,8 +30,8 @@ async function mutate(fn,undoToken=null) {
     await rename(database+'.tmp',database);
     clearTimeout(expiry);
     lastChange=undoing?null:{previous:db,token:randomUUID()};
-    // Allow time for the response and the 7-second countdown in the browser.
-    if(lastChange)expiry=setTimeout(()=>{lastChange=null;},15000).unref();
+    // Cover the longest undo countdown plus time for the response and return request.
+    if(lastChange)expiry=setTimeout(()=>{lastChange=null;},(maxTimerSeconds+8)*1000).unref();
     db=next;
     return {state:db,token:lastChange?.token};
   });

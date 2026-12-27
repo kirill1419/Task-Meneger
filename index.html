@@ -6,8 +6,31 @@
   <nav id="navigation" aria-label="Фильтры задач"></nav><div class="sidebar-content">
   
   <nav id="tag-navigation" aria-label="Фильтр по тегу"></nav><div class="sidebar-add-tag-row"><button id="add-tag" class="sidebar-add-tag-button" type="button"><span class="sidebar-add-tag-icon" aria-hidden="true">+</span><span>Изменить тэги</span></button></div>
-  </div><nav id="archive-navigation" aria-label="Фильтры по состоянию"></nav><div class="settings-bottom"><button type="button" id="open-settings" class="settings-button" aria-label="Настройки"><span aria-hidden="true">⚙</span> Настройки</button></div>
+  </div>
+  <nav id="archive-navigation" aria-label="Фильтры по состоянию"></nav>
+  <div class="settings-bottom" role="group" aria-label="Настройки и тема">
+    <button type="button" id="open-settings" aria-label="Настройки" title="Настройки" aria-haspopup="dialog" aria-controls="settings-dialog">
+      <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M10.4 2h3.2l.6 2.3 1.7.7 2.1-1.2L20.2 6 19 8.1l.7 1.7 2.3.6v3.2l-2.3.6-.7 1.7 1.2 2.1-2.2 2.2-2.1-1.2-1.7.7-.6 2.3h-3.2l-.6-2.3-1.7-.7L6 20.2 3.8 18 5 15.9l-.7-1.7-2.3-.6v-3.2l2.3-.6L5 8.1 3.8 6 6 3.8 8.1 5l1.7-.7Z"/>
+        <circle cx="12" cy="12" r="3.3"/>
+      </svg>
+    </button>
+    <button type="button" id="toggle-theme" aria-label="Включить тёмную тему" title="Включить тёмную тему">
+      <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path class="moon-icon" d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>
+        <g class="sun-icon"><circle cx="12" cy="12" r="4.3"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42m0-14.14-1.42 1.42m-11.3 11.3-1.42 1.42"/></g>
+      </svg>
+    </button>
+  </div>
 </aside>
+<details class="task-menu" id="tag-context-menu">
+  <summary hidden>Действия с тегом</summary>
+  <div class="menu-popup" popover="manual" role="group" aria-label="Действия с тегом">
+    <button type="button" data-tag-action="create"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg><span>Создать новый тэг</span></button>
+    <button type="button" data-tag-action="edit"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m16 3 5 5-12 12H4v-5Z M13 6l5 5"/></svg><span>Изменить</span></button>
+    <button type="button" class="danger" data-tag-action="delete"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18 M9 6V3h6v3 M5 6l1 15h12l1-15 M10 10v7 M14 10v7"/></svg><span>Удалить тэг</span></button>
+  </div>
+</details>
 <main>
   <header class="visually-hidden"><h1 id="page-title">Все задачи</h1><span id="total">0</span></header>
   <div class="toolbar"><select id="sort" aria-label="Сортировка"><option value="due">По сроку сдачи</option><option value="new">Сначала новые</option><option value="title">По названию</option></select><button class="icon-button sort-direction" id="direction" aria-label="Изменить направление сортировки">↓↑</button>
@@ -108,7 +131,6 @@
     <label class="counted-field"><span class="visually-hidden">Название подзадачи</span><input name="title" required maxlength="128" placeholder="Название" autofocus><span class="field-counter" id="subtask-title-count"></span></label>
     <label class="counted-field counted-textarea"><span class="visually-hidden">Описание подзадачи</span><textarea name="description" rows="3" maxlength="2048" placeholder="Описание"></textarea><span class="field-counter" id="subtask-description-count"></span></label>
     <fieldset><legend>Теги</legend><div class="tag-picker-row"><div id="subtask-tag-picker"></div><button type="button" class="new-tag-button" id="subtask-add-tag" aria-label="Создать тег" title="Создать тег">+</button></div></fieldset>
-    <p class="subtask-hint">У всех подзадач один срок сдачи. Их теги появятся и у основной задачи.</p>
     <p class="form-error" id="subtask-error" role="alert"></p>
     <div class="dialog-actions"><button type="button" class="secondary" data-close>Отмена</button><button type="submit" class="primary">Добавить</button></div>
   </form>
@@ -126,32 +148,148 @@
 </dialog>
 <dialog id="tags-dialog" aria-labelledby="tags-title"><div class="dialog-heading"><h2 id="tags-title">Теги</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><div id="managed-tags"></div><button type="button" id="manager-create-tag" class="managed-tag-create"><span aria-hidden="true">+</span> Создать тег</button><p class="form-error" id="tags-error" role="alert"></p></dialog>
 <dialog id="tag-dialog"><form id="tag-form"><div class="dialog-heading"><h2 id="tag-form-title">Новый тег</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><div class="tag-create-row"><label class="tag-color-field"><span class="visually-hidden">Цвет тега</span><input name="color" type="color" value="#7d8fea" title="Цвет тега"></label><label class="tag-name-field"><span class="visually-hidden">Название</span><input name="name" required maxlength="40" placeholder="Название"></label></div><p class="form-error" id="tag-error" role="alert"></p><div class="dialog-actions"><button type="button" class="secondary" data-close>Отмена</button><button class="primary" type="submit">Создать тег</button></div></form></dialog>
-<dialog id="settings-dialog" aria-labelledby="settings-title"><div class="dialog-heading"><h2 id="settings-title">Настройки</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><label class="theme-setting"><span class="settings-theme-label"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15.5A9 9 0 0 1 8.5 4 9 9 0 1 0 20 15.5Z"/></svg><span>Тёмная тема</span></span><input id="dark-theme" type="checkbox" role="switch"><span class="theme-switch" aria-hidden="true"></span></label>
-  <fieldset id="deadline-palette">
-    <legend>Палитра сроков</legend>
-    <div class="palette-scale"><span>До сдачи</span><span>&lt; 72 ч</span><span>&lt; 48 ч</span><span>&lt; 24 ч</span></div>
-    <label data-palette="classic">
-      <input type="radio" name="palette" value="classic" checked>
-      <span>Классическая<span class="visually-hidden">. Медовый, мандариновый, красный</span></span>
-      <span class="palette-sample" aria-hidden="true"></span>
-    </label>
-    <label data-palette="contrast">
-      <input type="radio" name="palette" value="contrast">
-      <span>Контрастная<span class="visually-hidden">. Бирюзовый, янтарный, красный</span></span>
-      <span class="palette-sample" aria-hidden="true"></span>
-    </label>
-    <label data-palette="red">
-      <input type="radio" name="palette" value="red">
-      <span>Только красный<span class="visually-hidden">. Красный для всех трёх сроков</span></span>
-      <span class="palette-sample" aria-hidden="true"></span>
-    </label>
-  </fieldset>
-  <div class="settings-actions"><button type="button" data-cleanup="statistics"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16 M6 15v-4 M12 15V5 M18 15V8"/></svg><span>Очистить статистику</span></button><button type="button" data-cleanup="archive"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18 M9 6V3h6v3 M5 6l1 15h12l1-15 M10 10v7 M14 10v7"/></svg><span>Удалить все завершённые и отменённые задачи</span></button><div class="settings-transfer-row"><button type="button" id="export-data"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12 m-5-5 5 5 5-5 M4 16v5h16v-5"/></svg><span>Экспорт</span></button><button type="button" id="import-data"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4 m-5 5 5-5 5 5 M4 16v5h16v-5"/></svg><span>Импорт</span></button></div><input id="import-file" type="file" accept=".json,application/json" hidden><button type="button" id="open-about"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6 M12 7h.01"/></svg><span>О программе</span></button></div></dialog>
-<dialog id="cleanup-dialog" aria-labelledby="cleanup-title" aria-describedby="cleanup-description"><div class="dialog-heading"><h2 id="cleanup-title">Подтверждение</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><p id="cleanup-description"></p><p id="cleanup-error" class="form-error" role="alert"></p><div class="dialog-actions"><button type="button" class="secondary" data-close>Отмена</button><button type="button" class="primary cleanup-confirm" id="confirm-cleanup" disabled>Очистить (3)</button></div></dialog>
+<dialog id="settings-dialog" aria-labelledby="settings-title">
+  <div class="dialog-heading"><h2 id="settings-title">Настройки</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div>
+  <div class="settings-categories">
+    <section class="settings-category">
+      <button type="button" class="category-toggle" aria-expanded="false" aria-controls="appearance-settings">
+        <svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 0 0 0 18h1a2 2 0 0 0 1.5-3.3 2 2 0 0 1 1.5-3.4h2a3 3 0 0 0 3-3C21 6.7 16.8 3 12 3Z"/><circle cx="7.5" cy="12" r="1"/><circle cx="11" cy="8" r="1"/><circle cx="16" cy="9" r="1"/></svg>
+        Оформление
+      </button>
+      <div class="category-panel" id="appearance-settings" inert>
+        <div class="category-content">
+          <label class="setting-row theme-setting">Тёмная тема<input id="dark-theme" type="checkbox" role="switch"><span class="theme-switch" aria-hidden="true"></span></label>
+          <div class="setting-row">
+            <label for="deadline-palette">Палитра сроков</label>
+            <select id="deadline-palette" title="Цвета при остатке менее 72, 48 и 24 часов">
+              <button type="button"><selectedcontent></selectedcontent></button>
+              <option value="classic" aria-label="Классическая, медовый, мандариновый, красный"><span class="palette-sample" data-palette="classic" aria-hidden="true"></span>Классическая</option>
+              <option value="contrast" aria-label="Контрастная, бирюзовый, янтарный, красный"><span class="palette-sample" data-palette="contrast" aria-hidden="true"></span>Контрастная</option>
+              <option value="red"><span class="palette-sample" data-palette="red" aria-hidden="true"></span>Только красный</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <label for="completion-animation">Анимация завершения задачи</label>
+            <select id="completion-animation">
+              <button type="button"><selectedcontent></selectedcontent></button>
+              <option value="classic"><span class="completion-sample" aria-hidden="true"></span>Классическая</option>
+              <option value="fill"><span class="completion-sample filled" aria-hidden="true"></span>Зелёная заливка</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="settings-category">
+      <button type="button" class="category-toggle" aria-expanded="false" aria-controls="timer-settings">
+        <svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="14" r="8"/><path d="M9 2h6m-3 0v4m6 2 2-2m-8 8 3-4"/></svg>
+        Таймеры
+      </button>
+      <div class="category-panel" id="timer-settings" inert>
+        <div class="category-content">
+          <div class="setting-row">
+            <label for="completion-duration">До распада карточки</label>
+            <div class="duration-control">
+              <button type="button" data-step="-1" aria-label="До распада карточки — уменьшить на секунду">−</button>
+              <input type="number" id="completion-duration" inputmode="numeric" min="1" value="2" aria-describedby="timer-range"><span>сек.</span>
+              <button type="button" data-step="1" aria-label="До распада карточки — увеличить на секунду">+</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <label for="undo-duration">Время на отмену действия</label>
+            <div class="duration-control">
+              <button type="button" data-step="-1" aria-label="Время на отмену действия — уменьшить на секунду">−</button>
+              <input type="number" id="undo-duration" inputmode="numeric" min="1" value="7" aria-describedby="timer-range"><span>сек.</span>
+              <button type="button" data-step="1" aria-label="Время на отмену действия — увеличить на секунду">+</button>
+            </div>
+          </div>
+          <p id="timer-range">От 1 до 60 секунд. Изменения применятся к следующим действиям.</p>
+        </div>
+      </div>
+    </section>
+    <section class="settings-category">
+      <button type="button" class="category-toggle" aria-expanded="false" aria-controls="data-settings">
+        <svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="8" ry="3.5"/><path d="M4 5.5v13c0 4.7 16 4.7 16 0v-13M4 12c0 4.7 16 4.7 16 0"/></svg>
+        Данные
+      </button>
+      <div class="category-panel" id="data-settings" inert>
+        <div class="category-content">
+          <div class="settings-actions">
+            <div class="settings-transfer-row">
+              <button type="button" id="export-data"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12 m-5-5 5 5 5-5 M4 16v5h16v-5"/></svg>Экспорт</button>
+              <button type="button" id="import-data"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4 m-5 5 5-5 5 5 M4 16v5h16v-5"/></svg>Импорт</button>
+            </div>
+            <input id="import-file" type="file" accept=".json,application/json" hidden>
+            <button type="button" data-cleanup="statistics"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16 M6 15v-4 M12 15V5 M18 15V8"/></svg>Очистить статистику</button>
+            <button type="button" data-cleanup="archive"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18 M9 6V3h6v3 M5 6l1 15h12l1-15 M10 10v7 M14 10v7"/></svg>Удалить все завершённые и отменённые задачи</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+  <button type="button" id="open-about"><svg class="settings-action-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6 M12 7h.01"/></svg>О программе</button>
+</dialog>
+<dialog id="cleanup-dialog" aria-labelledby="cleanup-title" aria-describedby="cleanup-description"><div class="dialog-heading"><h2 id="cleanup-title">Подтверждение</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><p id="cleanup-description"><span></span> Время на отмену — <span data-undo-time></span> сек.</p><p id="cleanup-error" class="form-error" role="alert"></p><div class="dialog-actions"><button type="button" class="secondary" data-close>Отмена</button><button type="button" class="primary cleanup-confirm" id="confirm-cleanup" disabled>Очистить (3)</button></div></dialog>
 <dialog id="cancel-task-dialog" aria-labelledby="cancel-task-title" aria-describedby="cancel-task-description"><div class="dialog-heading"><h2 id="cancel-task-title">Отменить задачу?</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><p id="cancel-task-description"></p><p id="cancel-task-error" class="form-error" role="alert"></p><div class="dialog-actions"><button type="button" class="secondary" data-close>Оставить задачу</button><button type="button" class="primary cleanup-confirm" id="confirm-cancel-task">Отменить задачу</button></div></dialog>
-<dialog id="delete-task-dialog" aria-labelledby="delete-task-title" aria-describedby="delete-task-description"><div class="dialog-heading"><h2 id="delete-task-title">Удалить задачу?</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><p id="delete-task-description"></p><p id="delete-task-error" class="form-error" role="alert"></p><div class="dialog-actions"><button type="button" class="secondary" data-close>Отмена</button><button type="button" class="primary cleanup-confirm" id="confirm-delete-task">Удалить</button></div></dialog>
-<dialog id="about-dialog" aria-labelledby="about-title"><div class="dialog-heading"><h2 id="about-title">О программе</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><div class="about-content"><p>Локальный менеджер задач для планирования дел, контроля сроков и отслеживания выполнения. Задачи и теги сохраняются на вашем компьютере в JSON-файле.</p><section class="release-notes" aria-labelledby="release-title" tabindex="0">
-<h3 id="release-title">v2.0.0 - «Часы и минуты» <span>- 25 дек. 2026</span></h3>
+<dialog id="delete-task-dialog" aria-labelledby="delete-task-title" aria-describedby="delete-task-description"><div class="dialog-heading"><h2 id="delete-task-title">Удалить задачу?</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><p id="delete-task-description"><span></span> Время на отмену — <span data-undo-time></span> сек.</p><p id="delete-task-error" class="form-error" role="alert"></p><div class="dialog-actions"><button type="button" class="secondary" data-close>Отмена</button><button type="button" class="primary cleanup-confirm" id="confirm-delete-task">Удалить</button></div></dialog>
+<dialog id="about-dialog" aria-labelledby="about-title"><div class="dialog-heading"><h2 id="about-title">О программе</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><div class="about-content"><p>Локальный менеджер задач для планирования дел, контроля сроков и отслеживания выполнения. Задачи и теги сохраняются на вашем компьютере в JSON-файле.</p><section class="release-notes" aria-label="История обновлений" tabindex="0">
+<details open>
+<summary><h3>v2.1.1 - «Время настроить» <span>- 26 дек. 2026</span></h3></summary>
+<h4>Настройки и тема</h4>
+<ul>
+<li>Внизу боковой панели появились две компактные кнопки. Шестерёнка открывает настройки, луна включает тёмную тему, а солнце возвращает светлую. Браузер запоминает выбор.</li>
+<li>Настройки разделены на «Оформление», «Таймеры» и «Данные». При открытии все категории свёрнуты. Нажмите на заголовок, чтобы плавно раскрыть или свернуть раздел. Кнопка «О программе» осталась отдельно внизу.</li>
+<li>В «Оформлении» можно сменить тему и выбрать палитру сроков и анимацию завершения задачи из выпадающих списков с образцами.</li>
+<li>В «Данных» собраны экспорт и импорт, очистка статистики и удаление всех завершённых и отменённых задач.</li>
+</ul>
+<h4>Два таймера</h4>
+<ul>
+<li>В разделе «Таймеры» можно отдельно задать время до распада карточки и время на отмену действия. Введите от 1 до 60 секунд или используйте кнопки «−» и «+». Браузер запоминает значения. Уже запущенные таймеры сохраняют прежнюю длительность.</li>
+<li>После выполнения задачи вокруг галочки заполняется кольцо. По умолчанию до распада карточки проходит 2 секунды. Если вы отметили последнюю подзадачу, кольца на обеих галочках заполняются синхронно. Пока идёт отсчёт, нажмите на любую из них, чтобы отменить завершение.</li>
+<li>После сохранения последнего изменения кнопка «Отменить» в уведомлении по умолчанию доступна 7 секунд. В окнах подтверждения удаления, очистки и импорта указано выбранное время на отмену.</li>
+</ul>
+<h4>Описания задач</h4>
+<ul>
+<li>В режиме списка длинное описание можно плавно свернуть до двух строк. Нажмите на текст или стрелку, чтобы свернуть его или снова прочитать целиком. Если текст помещается в две строки, стрелка не появляется.</li>
+<li>В свёрнутом виде стрелка стоит после многоточия в конце второй строки. В раскрытом виде она следует за последним словом с отступом в три пробела. Стрелка поворачивается при нажатии и сохраняет цвет текста при наведении.</li>
+</ul>
+<h4>Подзадачи</h4>
+<ul>
+<li>У подзадач с описанием рядом с названием появилась такая же стрелка. Нажмите на название или стрелку, чтобы плавно раскрыть или свернуть описание. Свернуть его можно и нажатием на сам текст.</li>
+<li>Описания задач и подзадач по умолчанию раскрыты. Браузер запоминает состояние каждого описания даже после перезагрузки. Выделение текста и переход по ссылке не сворачивают описание.</li>
+<li>При раскрытии и сворачивании названия подзадач и строка «Подзадачи» с процентом и счётчиком остаются на месте и сохраняют свой цвет.</li>
+<li>Все выполненные подзадачи отмечены одинаковыми галочками. Из формы создания подзадачи убрали подсказку об общем сроке сдачи и тегах.</li>
+</ul>
+<h4>Завершённые и отменённые задачи</h4>
+<ul>
+<li>Вместо слова «Статус» на карточке крупно написано «Завершена» или «Отменена». Цвет надписи совпадает с цветом рамки.</li>
+<li>Под надписью в одну строку показаны местное время и дата завершения или отмены, например «[18:45] 26 дек. 2026 г., СБ». Дата оформлена так же, как срок сдачи. Сам срок, если он задан, виден ниже.</li>
+</ul>
+</details>
+<details>
+<summary><h3>v2.1.0 - «Выполнено!» <span>- 26 дек. 2026</span></h3></summary>
+<h4>Карточки задач</h4>
+<ul>
+<li>Наведите курсор на таймер сдачи или активации задачи. В подсказке рядом с курсором появится оставшееся время с точностью до секунды, например «1д 16ч 56м 32с».</li>
+<li>Интервал повтора теперь отображается мелким серым шрифтом сразу после названия. Если название занимает несколько строк, интервал стоит сразу за последним словом.</li>
+</ul>
+<h4>Меню по правой кнопке мыши</h4>
+<ul>
+<li>Щелчок правой кнопкой по карточке открывает у курсора то же меню, что и кнопка с тремя точками.</li>
+<li>Щёлкните правой кнопкой по пользовательскому тегу, чтобы создать новый тег, изменить выбранный или удалить его.</li>
+</ul>
+<h4>Порядок и выбор тегов</h4>
+<ul>
+<li>«Бессрочные» и «Неактивные» теперь вверху списка, сразу под пунктом «Все задачи». Повторный щелчок по выбранному разделу возвращает к списку всех задач.</li>
+<li>При переключении между разделами каждый из них запоминает свой набор выбранных и исключённых тегов.</li>
+</ul>
+<h4>Новая анимация завершения</h4>
+<ul>
+<li>В настройках «Анимация завершения задачи» выберите «Зелёная заливка». В списке заливка движется справа налево, а в режиме плитки — снизу вверх. Она открывает белую надпись «Выполнено!» на месте срока сдачи. Название остаётся без зачёркивания.</li>
+<li>В течение двух секунд можно снова нажать на галочку. Заливка отступит, и срок сдачи вернётся. Если не отменить выполнение, карточка распадётся на пиксели.</li>
+</ul>
+</details>
+<details>
+<summary><h3>v2.0.0 - «Часы и минуты» <span>- 25 дек. 2026</span></h3></summary>
 <h4>Срок сдачи и активация</h4>
 <ul>
 <li>Теперь можно задать точное время сдачи. Часы выбираются на плитках от 24 до 00, минуты — с шагом в 5 минут.</li>
@@ -176,17 +314,20 @@
 <h4>Карточки задач</h4>
 <ul>
 <li>Счётчик показывает полные сутки до сдачи. Если осталось 2 дня и 23 часа, вы увидите «Осталось 2 дня».</li>
+<li>Наведите курсор на дату сдачи или на счётчик времени до сдачи или активации. Подсказка покажет, сколько дней, часов, минут и секунд осталось.</li>
 <li>В последние сутки отсчёт становится точнее. Сначала видны часы, затем «9ч 55м», «32 мин», «9м 47с» и «27 сек». В последние 10 минут счётчик обновляется каждую секунду.</li>
 <li>У неактивных задач крупно показано время до активации, строкой ниже — время до сдачи. Оба счётчика работают одинаково. В момент активации карточка обновляется автоматически.</li>
-<li>Время сдачи указано в квадратных скобках перед датой, а после года добавлен день недели. В списке срок со временем занимает две строки, в плитке — одну. Срок на 24:00 показан одной строкой без времени. Повторение сокращено в обоих режимах, например «↻ 1 нед.».</li>
+<li>Время сдачи указано в квадратных скобках перед датой, а после года добавлен день недели. В списке срок со временем занимает две строки, в плитке — одну. Срок на 24:00 показан одной строкой без времени. После названия задачи показан интервал повторения, например «↻ 1 нед.».</li>
 </ul>
 <h4>Цвета и меню действий</h4>
 <ul>
 <li>В настройках появилась «Палитра сроков». По умолчанию выбрана классическая палитра. Когда остаётся меньше 72 часов, контур становится медовым, меньше 48 часов — мандариновым, меньше 24 часов — красным. Просроченные задачи остаются красными.</li>
 <li>Можно выбрать контрастную палитру с бирюзовым, янтарным и красным или вариант «Только красный» на все трое суток. Браузер запоминает выбор.</li>
-<li>Меню «⋮» плавно раскрывается вниз или вверх в зависимости от свободного места и закрывается при прокрутке. Соседние карточки больше не перекрывают меню неактивной задачи.</li>
+<li>Нажмите «⋮» или щёлкните правой кнопкой мыши в любом месте карточки. Во втором случае меню откроется у курсора. Чтобы закрыть меню, нажмите Esc, щёлкните за его пределами или прокрутите страницу.</li>
 </ul>
-<h3>v1.3.0 - «Плиточный режим» <span>- 24 дек. 2026</span></h3>
+</details>
+<details>
+<summary><h3>v1.3.0 - «Плиточный режим» <span>- 24 дек. 2026</span></h3></summary>
 <ul>
 <li>Добавлен режим «Плитка». Кнопка между сортировкой и поиском переключает вид задач. Браузер запоминает выбор.</li>
 <li>В плитке подзадачи раскрываются справа, и карточка занимает два места. Наведите курсор на сокращённое название, описание или счётчик «+N», чтобы увидеть полный текст или все теги.</li>
@@ -196,7 +337,9 @@
 <li>Карточки плавно перемещаются при сортировке, фильтрации и смене режима. Добавлены анимации для окон и подсказок.</li>
 <li>Исправлены скачки текста и счётчика тегов при смене режима. В длинных списках улучшена плавность анимации и сохраняется место прокрутки.</li>
 </ul>
-<h3>v1.2.0 - «Задача в задаче» <span>- 19 дек. 2026</span></h3>
+</details>
+<details>
+<summary><h3>v1.2.0 - «Задача в задаче» <span>- 19 дек. 2026</span></h3></summary>
 <ul>
 <li>В задачу можно добавить подзадачи со своими названиями, описаниями и тегами. Срок сдачи и повторение общие для всей задачи.</li>
 <li>Подзадачи можно отмечать прямо в карточке. Нажмите на название, чтобы прочитать описание и открыть ссылки. У выполненных подзадач название зачёркнуто, а теги становятся серыми.</li>
@@ -216,7 +359,9 @@
 <li>В разделе «Завершённые» по умолчанию выбрана сортировка «По дате завершения». Последняя выполненная задача идёт первой. При выходе из раздела возвращается прежняя сортировка.</li>
 <li>Исправлено сжатие карточек в длинных списках. Подзадачи, описания и строки повторения теперь помещаются внутри карточек.</li>
 </ul>
-<h3>v1.1.1 - «Исключение» <span>- 18 дек. 2026</span></h3>
+</details>
+<details>
+<summary><h3>v1.1.1 - «Исключение» <span>- 18 дек. 2026</span></h3></summary>
 <ul>
 <li>День сдачи входит в срок выполнения. Теперь отсчёт на карточке идёт так — «3 дня», «2 дня», «Сегодня», «Просрочено на 1 день». В поле «Количество дней» единица означает сегодня, двойка — завтра.</li>
 <li>Новый раздел «Бессрочные» над «Неактивными» показывает активные задачи без даты сдачи и их количество.</li>
@@ -226,9 +371,17 @@
 <li>Списки сортировки, повторения и выбора периода, а также меню действий с задачей получили единое оформление в обеих темах. На узких экранах выбор повторения занимает отдельную строку.</li>
 <li>Окна создания и редактирования задач и тегов, управления тегами и настроек плавно открываются и закрываются. Анимация учитывает системную настройку уменьшения движения.</li>
 </ul>
-<h3>v1.1.0 - «Неактивный» <span>- 22 нояб. 2026</span></h3><ul><li>Совместный фильтр по нескольким тегам и отдельный раздел «Неактивные». Кнопка создания задачи закреплена над списком тегов.</li><li>Поле «Активна за» задаёт число дней до срока, когда задачу можно выполнить. До этой даты карточка отображается серой в конце списка. Повторения наследуют эту настройку.</li></ul>
-<h3>v1.0.0 - «Релиз» <span>- 15 окт. 2026</span></h3><ul><li>Создание, редактирование и копирование задач с названием, описанием, тегами и необязательным сроком.</li><li>Счётчики символов: до 128 в названии и до 2048 в описании. Ссылки в описании открываются в новой вкладке.</li><li>Двусторонний пересчёт даты сдачи и количества дней на выполнение.</li><li>Повторения каждый день, неделю, месяц или через свой интервал. После завершения создаётся следующая задача.</li><li>Управление тегами: создание, изменение названия и цвета, сортировка перетаскиванием. Используемые в задачах теги защищены от удаления.</li><li>Поиск, сортировка и фильтрация по тегам. Цвет карточки отражает близость срока сдачи.</li><li>Завершение с зелёным выделением и возможностью отмены в течение 2 секунд. Зелёные пиксели при завершении летят вверх, серые при отмене и удалении — вниз.</li><li>Подтверждение отмены и полного удаления задач. Восстановление отменённых задач и отмена выполнения завершённых с корректировкой статистики.</li><li>Активность за последние 7 дней с числом завершений за каждый день, количество активных задач по срокам на текущую и две следующие недели, доля завершённых в срок.</li><li>Текущая дата и день недели рядом с поиском. Тёмная тема с сохранением выбора.</li><li>Очистка статистики и удаление архива с трёхсекундной задержкой подтверждения.</li><li>Экспорт всей JSON-базы и импорт с проверкой файла и подтверждением полной замены данных.</li><li>Локальное хранение данных и ярлыки для запуска, остановки и перезапуска сервера.</li></ul></section></div><div class="dialog-actions"><button type="button" class="primary" data-close>Закрыть</button></div></dialog>
-<dialog id="import-dialog" aria-labelledby="import-title"><div class="dialog-heading"><h2 id="import-title">Импорт базы данных</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><p id="import-summary"></p><p>Все текущие задачи, теги и статистика будут заменены данными из файла. После импорта у вас будет 7 секунд на отмену.</p><p class="form-error" id="import-error" role="alert"></p><div class="dialog-actions"><button type="button" class="secondary" data-close>Отмена</button><button type="button" class="primary cleanup-confirm" id="confirm-import">Заменить данные</button></div></dialog>
+</details>
+<details>
+<summary><h3>v1.1.0 - «Неактивный» <span>- 22 нояб. 2026</span></h3></summary>
+<ul><li>Совместный фильтр по нескольким тегам и отдельный раздел «Неактивные». Кнопка создания задачи закреплена над списком тегов.</li><li>Поле «Активна за» задаёт число дней до срока, когда задачу можно выполнить. До этой даты карточка отображается серой в конце списка. Повторения наследуют эту настройку.</li></ul>
+</details>
+<details>
+<summary><h3>v1.0.0 - «Релиз» <span>- 15 окт. 2026</span></h3></summary>
+<ul><li>Создание, редактирование и копирование задач с названием, описанием, тегами и необязательным сроком.</li><li>Счётчики символов: до 128 в названии и до 2048 в описании. Ссылки в описании открываются в новой вкладке.</li><li>Двусторонний пересчёт даты сдачи и количества дней на выполнение.</li><li>Повторения каждый день, неделю, месяц или через свой интервал. После завершения создаётся следующая задача.</li><li>Управление тегами: создание, изменение названия и цвета, сортировка перетаскиванием. Используемые в задачах теги защищены от удаления.</li><li>Поиск, сортировка и фильтрация по тегам. Цвет карточки отражает близость срока сдачи.</li><li>Завершение с зелёным выделением и возможностью отмены в течение 2 секунд. Зелёные пиксели при завершении летят вверх, серые при отмене и удалении — вниз.</li><li>Подтверждение отмены и полного удаления задач. Восстановление отменённых задач и отмена выполнения завершённых с корректировкой статистики.</li><li>Активность за последние 7 дней с числом завершений за каждый день, количество активных задач по срокам на текущую и две следующие недели, доля завершённых в срок.</li><li>Текущая дата и день недели рядом с поиском. Тёмная тема с сохранением выбора.</li><li>Очистка статистики и удаление архива с трёхсекундной задержкой подтверждения.</li><li>Экспорт всей JSON-базы и импорт с проверкой файла и подтверждением полной замены данных.</li><li>Локальное хранение данных и ярлыки для запуска, остановки и перезапуска сервера.</li></ul>
+</details>
+</section></div><div class="dialog-actions"><button type="button" class="primary" data-close>Закрыть</button></div></dialog>
+<dialog id="import-dialog" aria-labelledby="import-title"><div class="dialog-heading"><h2 id="import-title">Импорт базы данных</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><p id="import-summary"></p><p>Все текущие задачи, теги и статистика будут заменены данными из файла. Время на отмену — <span data-undo-time></span> сек.</p><p class="form-error" id="import-error" role="alert"></p><div class="dialog-actions"><button type="button" class="secondary" data-close>Отмена</button><button type="button" class="primary cleanup-confirm" id="confirm-import">Заменить данные</button></div></dialog>
 <div id="toast" popover="manual">
   <span class="toast-clock" aria-hidden="true">
     <svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="14"/><circle id="toast-progress" cx="16" cy="16" r="14" pathLength="1"/></svg>

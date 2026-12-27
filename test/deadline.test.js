@@ -87,6 +87,17 @@ test('counts only full 24-hour days until the selected deadline',()=>{
   assert.equal(lib.countdown(48*hour-1).label,'1 день');
 });
 
+test('omits only leading zero units in countdown tooltips',()=>{
+  assert.equal(lib.detailedCountdown(40*hour+56*minute+32000),'1д 16ч 56м 32с');
+  assert.equal(lib.detailedCountdown(24*hour),'1д 0ч 0м 0с');
+  assert.equal(lib.detailedCountdown(24*hour-1),'23ч 59м 59с');
+  assert.equal(lib.detailedCountdown(hour+5000),'1ч 0м 5с');
+  assert.equal(lib.detailedCountdown(hour-1),'59м 59с');
+  assert.equal(lib.detailedCountdown(minute),'1м 0с');
+  assert.equal(lib.detailedCountdown(minute-1),'59с');
+  assert.equal(lib.detailedCountdown(1000),'1с');
+});
+
 test('switches countdown units at the requested boundaries',()=>{
   for(const [ms,label] of [
     [24*hour-1,'23 часа'],[22*hour,'22 часа'],[21*hour,'21 час'],[11*hour,'11 часов'],

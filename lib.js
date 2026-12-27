@@ -1,3 +1,5 @@
+export const maxTimerSeconds=60;
+
 export function dateKey(date = new Date()) {
   return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;
 }
@@ -75,6 +77,18 @@ export function dayUnit(n) {
   if (n%10 === 1 && n%100 !== 11) return 'день';
   if (n%10 >= 2 && n%10 <= 4 && (n%100 < 12 || n%100 > 14)) return 'дня';
   return 'дней';
+}
+
+export function detailedCountdown(ms) {
+  const seconds = Math.floor(ms / 1000);
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  const parts = [];
+  if (hours >= 24) parts.push(Math.floor(hours / 24)+'д');
+  if (hours) parts.push(hours%24+'ч');
+  if (minutes) parts.push(minutes%60+'м');
+  parts.push(seconds%60+'с');
+  return parts.join(' ');
 }
 
 export function countdown(ms) {

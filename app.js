@@ -1,7 +1,13 @@
-import {dateKey,dueAt,activationAt,isWaiting,deadlineUrgency,dayUnit,countdown,completedOnTime,taskTagIds,filterTaskByTags,resetSubtasks} from './lib.js';
+import {dateKey,dueAt,activationAt,isWaiting,deadlineUrgency,dayUnit,countdown,detailedCountdown,completedOnTime,taskTagIds,filterTaskByTags,resetSubtasks,maxTimerSeconds} from './lib.js';
 const $=s=>document.querySelector(s);
 let data={tasks:[],tags:[]},view='active',editing=null,descending=false;
-const selectedTags=new Set(),excludedTags=new Set();
+const viewNames={active:'Все задачи',undated:'Бессрочные',waiting:'Неактивные',completed:'Завершённые',cancelled:'Отменённые'};
+function createViewFilters(){
+  return Object.fromEntries(Object.keys(viewNames).map(key=>[key,{
+    selectedTags:new Set(),excludedTags:new Set(),filteredCollapsed:new Set()
+  }]));
+}
+let viewFilters=createViewFilters();
 function matchesView(task,status){
   if(status==='undated')return task.status==='active'&&!task.due;
   if(status==='waiting')return isWaiting(task);
@@ -33,6 +39,7 @@ function days(key){
 }
 const dayMonthFormat=new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'short'});
 const weekdayFormat=new Intl.DateTimeFormat('ru-RU',{weekday:'short'});
+const clockFormat=new Intl.DateTimeFormat('ru-RU',{hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 function weekMonday(key=dateKey()){
   const monday=new Date(key+'T12:00:00');
   monday.setDate(monday.getDate()-(monday.getDay()+6)%7);
@@ -43,17 +50,28 @@ function weekDivider(monday){
   return `<time class="week-divider" datetime="${dateKey(monday)}">${mondayDate.format(monday)}, понедельник</time>`;
 }
 const pendingCompletions=new Map();
-const collapsedKey='tasks-collapsed:'+new URL('.',import.meta.url).pathname;
-function loadCollapsedTasks(){
+const sitePath=new URL('.',import.meta.url).pathname;
+const collapsedKey='tasks-collapsed:'+sitePath;
+const collapsedDescriptionsKey='tasks-collapsed-descriptions:'+sitePath;
+const collapsedNotesKey='tasks-collapsed-subtask-notes:'+sitePath;
+function loadCollapsedIds(key){
   try{
-    const ids=JSON.parse(localStorage.getItem(collapsedKey));
+    const ids=JSON.parse(localStorage.getItem(key));
     if(Array.isArray(ids))return new Set(ids.filter(id=>typeof id==='string'));
   }catch{ /* Storage may be disabled or contain invalid data. */ }
   return new Set();
 }
-let collapsedTasks=loadCollapsedTasks();
-const filteredCollapsed=new Set();
+function saveCollapsedIds(key,ids){
+  try{
+    if(ids.size)localStorage.setItem(key,JSON.stringify([...ids]));
+    else localStorage.removeItem(key);
+  }catch{ /* Keep the current view usable without browser storage. */ }
+}
+let collapsedTasks=loadCollapsedIds(collapsedKey);
+let collapsedDescriptions=loadCollapsedIds(collapsedDescriptionsKey);
+let collapsedNotes=loadCollapsedIds(collapsedNotesKey);
 function filteringByTags(){
+  const {selectedTags,excludedTags}=viewFilters[view];
   return selectedTags.size>0 || excludedTags.size>0;
 }
 const tileTiming={duration:420,easing:'ease-in-out'};
@@ -153,20 +171,119 @@ function setSubtasksOpen(button,open){
     ()=>{} // A second click cancelled this animation.
   );
 }
-const expandedNotes=new Set();
+const descriptionArrow='<svg class="description-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 6 4.5 4.5L12.5 6"/></svg>';
+function taskDescription(task){
+  if(!task.description)return '';
+  return `<div class="description-space">
+    <p class="task-description">${linkifyDescription(task.description)}</p>
+    <button type="button" class="description-toggle" hidden>
+      ${descriptionArrow}
+    </button>
+  </div>`;
+}
+function setDescriptionState(button,open){
+  button.setAttribute('aria-expanded',String(open));
+  button.setAttribute('aria-label',open?'Свернуть описание':'Развернуть описание');
+}
+function descriptionLineEnd(text,rect,middle){
+  // A range also includes clipped lines and separate fragments for links.
+  const range=document.createRange();
+  range.selectNodeContents(text);
+  let right=rect.left;
+  for(const part of range.getClientRects()){
+    if(part.top<=middle && part.bottom>=middle)right=Math.max(right,part.right);
+  }
+  return right-rect.left;
+}
+function descriptionEnd(box){
+  const text=box.firstElementChild,button=box.lastElementChild;
+  const rect=text.getBoundingClientRect(),style=getComputedStyle(text);
+  const end=descriptionLineEnd(text,rect,rect.bottom-parseFloat(style.lineHeight)/2);
+  const folded=button.getAttribute('aria-expanded')==='false';
+  const limit=folded?parseFloat(box.style.getPropertyValue('--first-line')):rect.width;
+  return Math.min(limit-button.getBoundingClientRect().width,end+(folded?parseFloat(style.fontSize):0));
+}
+const descriptionWidths=new WeakMap();
+function fitDescriptions(boxes){
+  // Measure before reserving room for the arrow, so two lines stay two lines.
+  for(const box of boxes)box.lastElementChild.hidden=true;
+  const long=boxes.filter(box=>{
+    const text=box.firstElementChild;
+    descriptionWidths.set(box,box.clientWidth);
+    return text.scrollHeight>2*parseFloat(getComputedStyle(text).lineHeight)+1;
+  });
+  // The first line can end early when the next word wraps.
+  const widths=long.map(box=>{
+    const text=box.firstElementChild,rect=text.getBoundingClientRect(),style=getComputedStyle(text);
+    const end=descriptionLineEnd(text,rect,rect.top+parseFloat(style.lineHeight)/2);
+    return Math.min(rect.width,Math.max(end,4*parseFloat(style.fontSize)));
+  });
+  long.forEach((box,i)=>{
+    box.style.setProperty('--first-line',widths[i]+'px');
+    const button=box.lastElementChild;
+    setDescriptionState(button,!collapsedDescriptions.has(box.closest('.task').dataset.id));
+    button.hidden=false;
+  });
+  const ends=long.map(descriptionEnd);
+  long.forEach((box,i)=>box.lastElementChild.style.left=ends[i]+'px');
+}
+const descriptionObserver=new ResizeObserver(entries=>{
+  // Ignore height changes during folding. Reflow outside the observer callback.
+  const changed=entries.filter(({target})=>descriptionWidths.get(target)!==target.clientWidth);
+  if(!changed.length)return;
+  requestAnimationFrame(()=>{
+    // The view transition temporarily replaces the paragraph with animated lines.
+    const boxes=changed.map(entry=>entry.target).filter(box=>
+      box.matches('#tasks:not(.tiles) .description-space') && box.firstElementChild?.matches('p'));
+    fitDescriptions(boxes);
+  });
+});
+function observeDescriptions(){
+  descriptionObserver.disconnect();
+  const boxes=Array.from(document.querySelectorAll('#tasks:not(.tiles) > .task > .task-content > .description-space'));
+  fitDescriptions(boxes);
+  for(const box of boxes)descriptionObserver.observe(box);
+}
+function stopDescriptionMotion(text){
+  text.getAnimations().find(animation=>animation.id==='description-fold')?.cancel();
+  text.classList.remove('description-moving');
+}
+function toggleDescription(box,animate=true){
+  const text=box.firstElementChild,button=box.lastElementChild;
+  const id=box.closest('.task').dataset.id;
+  const open=button.getAttribute('aria-expanded')!=='true';
+  if(open)collapsedDescriptions.delete(id);else collapsedDescriptions.add(id);
+  saveCollapsedIds(collapsedDescriptionsKey,collapsedDescriptions);
+  const from=text.getBoundingClientRect().height;
+  stopDescriptionMotion(text);
+  setDescriptionState(button,open);
+  button.style.left=descriptionEnd(box)+'px';
+  if(!animate || reducedMotion.matches)return;
+  const to=text.getBoundingClientRect().height;
+  // Keep the full text visible inside the changing height until the fold ends.
+  text.classList.add('description-moving');
+  const motion=text.animate([{height:from+'px'},{height:to+'px'}],{
+    id:'description-fold',duration:300,easing:'cubic-bezier(.25,.8,.25,1)'
+  });
+  motion.onfinish=()=>text.classList.remove('description-moving');
+}
+function setNoteOpen(button,open){
+  button.setAttribute('aria-expanded',String(open));
+  button.closest('.subtask-body').querySelector('.task-description').inert=!open;
+}
 const savingChecks=new Set();
 
 function tagPills(ids){
   if(!ids.length)return '';
   const selected=new Set(ids);
   return data.tags.filter(tag=>selected.has(tag.id)).map(tag=>
-    `<span class="tag-pill" style="--tag:${tag.color}">${escape(tag.name)}</span>`
+    `<span class="tag-pill" data-tag-id="${tag.id}" style="--tag:${tag.color}">${escape(tag.name)}</span>`
   ).join('');
 }
 function subtaskList(task){
   const items=task.subtasks;
   if(!items?.length)return '';
-  const open=!(filteringByTags()?filteredCollapsed:collapsedTasks).has(task.id);
+  const open=!(filteringByTags()?viewFilters[view].filteredCollapsed:collapsedTasks).has(task.id);
   const hidden=task.hiddenUnfinished;
   const hint='Скрыто фильтром невыполненных подзадач: '+hidden;
   return `<section class="subtasks">
@@ -182,16 +299,16 @@ function subtaskList(task){
     </button>
     <div class="subtask-panel" ${open?'':'inert'}>
       <ul>${items.map(item=>{
-      const noteOpen=expandedNotes.has(`${task.id}/${item.id}`);
+      const noteOpen=!collapsedNotes.has(`${task.id}/${item.id}`);
       const title=escape(item.title);
       return `<li data-child="${item.id}" class="subtask-row ${item.done?'done':''}">
         <button class="subtask-check" data-action="check" aria-pressed="${item.done}" aria-label="${item.done?'Снять отметку':'Выполнить подзадачу'}: ${title}" ${task.status!=='active'?'disabled':''}>
-          <span aria-hidden="true">${item.done?'✓':''}</span>
+          <span aria-hidden="true">${item.done?checkmarkIcon():''}</span>
         </button>
         <div class="subtask-body">
-          ${item.description?`<button class="subtask-name" data-action="note" aria-expanded="${noteOpen}" title="Описание подзадачи">${title}<svg aria-hidden="true" viewBox="0 0 16 16"><path d="M2 4h12M2 8h12M2 12h7"/></svg></button>`:`<span class="subtask-name">${title}</span>`}
+          ${item.description?`<button class="subtask-name" data-action="note" aria-expanded="${noteOpen}" title="Описание подзадачи">${title}&nbsp;&nbsp;&nbsp;${descriptionArrow}</button>`:`<span class="subtask-name">${title}</span>`}
           ${tagPills(item.tags)}
-          ${item.description?`<p class="task-description" ${noteOpen?'':'hidden'}>${linkifyDescription(item.description)}</p>`:''}
+          ${item.description?`<p class="task-description" ${noteOpen?'':'inert'}><span>${linkifyDescription(item.description)}</span></p>`:''}
         </div>
       </li>`;
       }).join('')}${hidden?`<li class="subtask-more" title="${hint}" aria-label="${hint}">…</li>`:''}</ul>
@@ -257,6 +374,56 @@ function updateSubtaskProgress(card,count,total){
   }
   state.frame=requestAnimationFrame(tick);
 }
+function alignCompletionWipe(card){
+  // Measure every layer along the same axis as the card's background.
+  card.querySelectorAll('.completion-copy').forEach(copy=>copy.remove());
+  const box=card.getBoundingClientRect();
+  const vertical=card.closest('.tiles')!==null;
+  const start=vertical?box.top:box.left;
+  const end=vertical?box.bottom:box.right;
+  const sources=card.querySelectorAll('.completion-message,.task-content,.subtasks,.tiles .subtask-panel,.subtask-body');
+  const rects=Array.from(sources,source=>source.getBoundingClientRect());
+  const copies=[];
+  sources.forEach((source,index)=>{
+    const rect=rects[index];
+    if(!rect.width || !rect.height)return;
+    const copy=source.matches('.task-content,.subtask-body');
+    const layer=copy?source.cloneNode(true):source;
+    // In tiles the horizontal divider is a one-pixel gradient at the top of the section.
+    const bottom=vertical && source.matches('.subtasks')?rect.top+source.clientTop:rect.bottom;
+    layer.style.setProperty('--wipe-before',((vertical?rect.top:rect.left)-start)+'px');
+    layer.style.setProperty('--wipe-after',(end-(vertical?bottom:rect.right))+'px');
+    if(!copy)return;
+    layer.classList.add('completion-copy');
+    layer.inert=true;
+    layer.setAttribute('aria-hidden','true');
+    source.append(layer);
+    copies.push(layer);
+  });
+  return ()=>copies.forEach(copy=>copy.remove());
+}
+function checkmarkIcon(timed=false){
+  const ring=timed?`
+    <circle cx="12" cy="12" r="10"/>
+    <circle cx="12" cy="12" r="10" pathLength="1"/>`:'';
+  return `<svg class="checkmark${timed?' completion-timer':''}" viewBox="0 0 24 24" aria-hidden="true">
+    ${ring}
+    <path d="m7.5 12 3 3 6-6"/>
+  </svg>`;
+}
+function syncCheckmark(mark,done,pending){
+  if(!done){mark.replaceChildren();return;}
+  const timed=Boolean(pending && !pending.saving);
+  if(mark.firstElementChild?.classList.contains('completion-timer')===timed)return;
+  mark.innerHTML=checkmarkIcon(timed);
+  if(!timed)return;
+  // Both checkmarks share the original start time, even after a re-render.
+  const timer=mark.querySelector('circle:last-of-type').animate(
+    [{strokeDashoffset:1},{strokeDashoffset:0}],
+    {duration:pending.duration,fill:'both'}
+  );
+  timer.startTime=pending.startedAt;
+}
 function syncCompletions(){
   document.querySelectorAll('#tasks .task').forEach(card=>{
     const pending=pendingCompletions.get(card.dataset.id);
@@ -268,9 +435,23 @@ function syncCompletions(){
       updateSubtaskProgress(card,count,items.length);
     }
     if(task.status!=='active')return;
+    const filling=Boolean(pending?.fill);
+    let removeCopies;
+    if(card.matches('.fill-mode.completion-pending')!==filling){
+      // Rebuilt cards should start fully filled without replaying the transition.
+      if(card.classList.contains('fill-mode') && !reducedMotion.matches)removeCopies=alignCompletionWipe(card);
+      card.querySelector('.deadline-due').setAttribute('aria-hidden',String(filling));
+      card.querySelector('.completion-message').setAttribute('aria-hidden',String(!filling));
+    }
+    card.classList.toggle('fill-mode',pending?.fill ?? (animationSelect.value==='fill'));
     card.classList.toggle('completion-pending',Boolean(pending));
+    if(removeCopies){
+      const wipe=card.getAnimations().find(animation=>animation.transitionProperty==='--completion-progress');
+      if(wipe)wipe.finished.then(removeCopies,removeCopies);
+      else removeCopies();
+    }
     const button=card.querySelector('.complete');
-    button.textContent=pending?'✓':'';
+    syncCheckmark(button,Boolean(pending),pending);
     const saving=savingChecks.has(task.id);
     button.disabled=isWaiting(task) || saving || Boolean(pending?.saving);
     const itemsById=new Map(items.map(item=>[item.id,item]));
@@ -280,12 +461,11 @@ function syncCompletions(){
       const canCancel=pending?.subtaskId===item.id && !pending.saving;
       check.disabled=isWaiting(task) || saving || (Boolean(pending) && !canCancel);
       check.closest('.subtask-row').classList.toggle('done',done);
-      check.firstElementChild.textContent=done?'✓':'';
+      syncCheckmark(check.firstElementChild,done,canCancel?pending:null);
       check.setAttribute('aria-pressed',String(done));
       check.setAttribute('aria-label',canCancel?'Отменить завершение задачи':`${done?'Снять отметку':'Выполнить подзадачу'}: ${item.title}`);
     });
     button.setAttribute('aria-label',pending?'Отменить завершение задачи':`Завершить: ${task.title}`);
-    button.title=pending?'Нажмите ещё раз, чтобы отменить завершение':'';
     card.querySelectorAll('.menu-popup button').forEach(item=>item.disabled=saving || Boolean(pending?.saving));
   });
 }
@@ -318,8 +498,10 @@ function toggleCompletion(task,subtaskId=null){
   const existing=pendingCompletions.get(task.id);
   if(existing){if(!existing.saving){cancelCompletion(task.id);toast('Завершение отменено');}return;}
   closeToast();
-  const pending={saving:false,timer:null,subtaskId};
-  pendingCompletions.set(task.id,pending);syncCompletions();
+  const pending={saving:false,timer:null,subtaskId,fill:animationSelect.value==='fill',
+    startedAt:performance.now(),duration:completionSeconds*1000};
+  if(pending.fill && taskCard(task.id)?.contains(tipOwner))hideTaskTip();
+  pendingCompletions.set(task.id,pending);
   pending.timer=setTimeout(async()=>{
     pending.saving=true;syncCompletions();
     try{
@@ -331,11 +513,11 @@ function toggleCompletion(task,subtaskId=null){
       toast(!completed?'Подзадача выполнена':task.repeat?'Задача завершена. Создано повторение':'Задача завершена',token);
     }catch(error){toast(error.message);}
     finally{pendingCompletions.delete(task.id);syncCompletions();}
-  },2000);
+  },pending.duration);
+  syncCompletions();
 }
 const notice=$('#toast');
-const undoDuration=7000;
-let noticeTimer,clockFrame,undoAction,undoDeadline;
+let noticeTimer,clockFrame,undoAction,undoDeadline,undoDuration;
 let noticeAnimation,queuedNotice;
 const openDialogs=[];
 
@@ -405,11 +587,12 @@ function toast(message,action=null){
   if(entering && !reducedMotion.matches){
     noticeAnimation=notice.animate([{opacity:0},{opacity:1}],{duration:160,easing:'ease-out'});
   }
-  noticeTimer=setTimeout(closeToast,action?undoDuration:4000);
   if(action){
+    undoDuration=undoSeconds*1000;
     undoDeadline=performance.now()+undoDuration;
     updateClock();
   }
+  noticeTimer=setTimeout(closeToast,action?undoDuration:4000);
 }
 $('#toast-close').onclick=closeToast;
 $('#toast-undo').onclick=async()=>{
@@ -454,40 +637,58 @@ const navIcons={
   completed:'<circle cx="12" cy="12" r="9.25"/><path d="m7.8 12.2 2.8 2.8 5.8-6"/>',
   cancelled:'<circle cx="12" cy="12" r="9.25"/><path d="m9 9 6 6m0-6-6 6"/>'
 };
-function navButton(label,status){
+function navButton(status){
   const count=data.tasks.filter(t=>matchesView(t,status)).length;
   const icon=`<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">${navIcons[status]}</svg>`;
-  return `<button class="nav-item ${view===status&&!selectedTags.size&&!excludedTags.size?'active':''}" data-view="${status}">${icon}${label}<span class="count">${count}</span></button>`;
+  return `<button class="nav-item ${view===status?'active':''}" aria-pressed="${view===status}" data-view="${status}">${icon}${viewNames[status]}<span class="count">${count}</span></button>`;
+}
+function taskDateLabel(date,time,prefix=''){
+  const first=prefix+(time?'['+time+'] ':'')+dayMonthFormat.format(date);
+  const second=date.getFullYear()+' г., '+weekdayFormat.format(date).toLocaleUpperCase('ru-RU');
+  return time?`<span>${first}</span> <span>${second}</span>`:`${first} ${second}`;
 }
 function deadlineDate(due,time){
   if(!due)return '';
-  const date=new Date(due+'T12:00:00');
-  const first='до '+(time?'['+time+'] ':'')+dayMonthFormat.format(date);
-  const second=date.getFullYear()+' г., '+weekdayFormat.format(date).toLocaleUpperCase('ru-RU');
-  const label=time?`<span>${first}</span> <span>${second}</span>`:`${first} ${second}`;
+  const label=taskDateLabel(new Date(due+'T12:00:00'),time,'до ');
   return `<time datetime="${due}${time?'T'+time:''}">${label}</time>`;
 }
+function repeatBadge(repeat){
+  if(!repeat)return '';
+  const unit={days:'дн.',weeks:'нед.',months:'мес.'}[repeat.unit];
+  const interval=repeat.every+' '+unit;
+  const full=repeat.every===1?{days:'Каждый день',weeks:'Каждую неделю',months:'Каждый месяц'}[repeat.unit]:'Каждые '+interval;
+  return '<span class="repeat-badge" title="'+full+'">&nbsp;↻ '+interval+'</span>';
+}
 function deadlineBlock(task,caption,label,now){
-  const {due,repeat}=task;
+  const {due}=task;
   const time=task.dueTime && task.dueTime!=='24:00'?task.dueTime:'';
   const date=deadlineDate(due,time);
-  let badge='';
-  if(repeat){
-    const unit={days:'дн.',weeks:'нед.',months:'мес.'}[repeat.unit];
-    const interval=repeat.every+' '+unit;
-    const full=repeat.every===1?{days:'Каждый день',weeks:'Каждую неделю',months:'Каждый месяц'}[repeat.unit]:'Каждые '+interval;
-    badge='<span class="repeat-badge" title="'+full+'">↻ '+interval+'</span>';
+  const details=date?'<div class="deadline-details">'+date+'</div>':'';
+  if(task.status!=='active'){
+    const status=task.status==='completed'?'Завершена':'Отменена';
+    const closedAt=new Date(task.closedAt);
+    const stamp=task.closedAt && Number.isFinite(closedAt.getTime())
+      ? `<time datetime="${closedAt.toISOString()}">${taskDateLabel(closedAt,clockFormat.format(closedAt))}</time>`:'';
+    return `<div class="deadline"><div class="deadline-due">
+      <div class="deadline-summary"><strong>${status}</strong>${stamp}</div>
+      ${details}
+    </div></div>`;
   }
   const start=activationAt(task);
   const waiting=start>now;
-  const end=task.status==='active' && due && due>=dateKey(now)?' data-end="'+dueAt(task)+'"':'';
+  const end=due && due>=dateKey(now)?' data-end="'+dueAt(task)+'"':'';
   const value=waiting?'<small>'+label+'</small>':'<strong>'+label+'</strong>';
   return '<div class="deadline">'+
     (waiting?'<div class="deadline-activation" aria-live="off" data-end="'+start+'"><small>Активна через</small> <strong></strong></div>':'')+
-    '<div class="deadline-summary" aria-live="off"'+end+'><small>'+caption+'</small> '+value+'</div>'+
-    (date||badge?'<div class="deadline-details">'+date+badge+'</div>':'')+'</div>';
+    '<div class="deadline-due">'+
+      '<div class="deadline-summary" aria-live="off"'+end+'><small>'+caption+'</small> '+value+'</div>'+
+      details+
+    '</div><span class="completion-message" aria-hidden="true">Выполнено!</span></div>';
 }
 let deadlineTimer, nextRefresh, visibleDeadlines=[];
+function displayRemaining(ms){
+  return ms<600000?Math.ceil(ms/1000)*1000:ms;
+}
 function refreshDeadlines(){
   clearTimeout(deadlineTimer);
   const now=Date.now();
@@ -505,7 +706,7 @@ function refreshDeadlines(){
     }
     // At an exact minute show the whole unit, then tick once into the next minute.
     if(remaining>0 && (remaining<=600000 || remaining%60000===0))interval=1000;
-    const {caption,label}=countdown(remaining<600000?Math.ceil(remaining/1000)*1000:remaining);
+    const {caption,label}=countdown(displayRemaining(remaining));
     if(captionNode && captionNode.textContent!==caption)captionNode.textContent=caption;
     if(labelNode.textContent!==label)labelNode.textContent=label;
   }
@@ -513,6 +714,7 @@ function refreshDeadlines(){
   deadlineTimer=setTimeout(refreshDeadlines,interval-now%interval);
 }
 function render(animate=false){
+  closeTaskMenu(tagMenu);
   const today=new Date();
   nextRefresh=new Date(today).setHours(24,0,0,0);
   for(const task of data.tasks){
@@ -524,29 +726,33 @@ function render(animate=false){
   const weekday=today.toLocaleDateString('ru-RU',{weekday:'long'});
   $('#current-date').innerHTML=`<span class="current-date-value">${escape(dateText)}</span><span class="current-date-weekday">${escape(weekday.charAt(0).toLocaleUpperCase('ru-RU')+weekday.slice(1))}</span>`;
   const previous=animate?new Map([...document.querySelectorAll('#tasks .task')].map(card=>[card.dataset.id,card.getBoundingClientRect()])):null;
-  for(const filter of [selectedTags,excludedTags]){
-    for(const id of filter)if(!data.tags.some(tag=>tag.id===id))filter.delete(id);
+  const tagIds=new Set(data.tags.map(tag=>tag.id));
+  for(const {selectedTags,excludedTags} of Object.values(viewFilters)){
+    for(const filter of [selectedTags,excludedTags]){
+      for(const id of filter)if(!tagIds.has(id))filter.delete(id);
+    }
   }
-  $('#navigation').innerHTML=navButton('Все задачи','active');
-  $('#archive-navigation').innerHTML=navButton('Бессрочные','undated')+navButton('Неактивные','waiting')+navButton('Завершённые','completed')+navButton('Отменённые','cancelled');
-  const activeTagCounts=new Map();
-  for(const task of data.tasks){
-    if(task.status!=='active')continue;
-    const pending=task.subtasks?.filter(item=>!item.done);
-    if(task.subtasks?.length && !pending.length)continue;
-    for(const id of taskTagIds({...task,subtasks:pending})){
-      activeTagCounts.set(id,(activeTagCounts.get(id)??0)+1);
+  const {selectedTags,excludedTags}=viewFilters[view];
+  $('#navigation').innerHTML=['active','undated','waiting'].map(navButton).join('');
+  $('#archive-navigation').innerHTML=['completed','cancelled'].map(navButton).join('');
+  const viewTasks=data.tasks.filter(task=>matchesView(task,view));
+  const tagCounts=new Map();
+  for(const task of viewTasks){
+    const subtasks=task.status==='active'?task.subtasks?.filter(item=>!item.done):task.subtasks;
+    if(task.subtasks?.length && !subtasks.length)continue;
+    for(const id of taskTagIds({...task,subtasks})){
+      tagCounts.set(id,(tagCounts.get(id)??0)+1);
     }
   }
   $('#tag-navigation').innerHTML=data.tags.map(tag=>{
     const included=selectedTags.has(tag.id),excluded=excludedTags.has(tag.id);
-    const count=activeTagCounts.get(tag.id)??0;
+    const count=tagCounts.get(tag.id)??0;
     const hint=excluded?'Клик — снять исключение':'Alt + клик — исключить тег';
     return `<button class="nav-item ${excluded?'excluded':included?'active':''}" aria-pressed="${included||excluded}" title="${hint}" data-tag="${tag.id}"><span class="dot" style="--dot:${tag.color}"></span><span class="tag-name">${excluded?'[-] ':included?'[+] ':''}${escape(tag.name)}</span><span class="count">${count}</span></button>`;
   }).join('');
   const required=[...selectedTags];
   const query=$('#search').value.trim().toLocaleLowerCase('ru');
-  let tasks=data.tasks.filter(t=>matchesView(t,view))
+  let tasks=viewTasks
     .map(t=>filterTaskByTags(t,required,excludedTags))
     .filter(Boolean);
   if(query)tasks=tasks.filter(t=>{
@@ -569,14 +775,14 @@ function render(animate=false){
     }
     return descending?-order:order;
   });
-  const title=selectedTags.size?data.tags.filter(t=>selectedTags.has(t.id)).map(t=>'[+] '+t.name).join(' '):({active:'Все задачи',undated:'Бессрочные',waiting:'Неактивные',completed:'Завершённые',cancelled:'Отменённые'}[view]);
+  const includedNames=data.tags.filter(tag=>selectedTags.has(tag.id)).map(tag=>'[+] '+tag.name);
   const excludedNames=data.tags.filter(tag=>excludedTags.has(tag.id)).map(tag=>'[-] '+tag.name);
-  $('#page-title').textContent=[title,...excludedNames].join(' ');
+  $('#page-title').textContent=[viewNames[view],...includedNames,...excludedNames].join(' ');
   $('#total').textContent=tasks.length;
   let previousMonday=null;
   hideTaskTip();
   stopViewTransition($('#tasks'));
-  tagObserver.disconnect();
+  tileRowObserver.disconnect();
   $('#tasks').innerHTML=tasks.length?tasks.map(task=>{
     const monday=sortBy==='due' && task.due?weekMonday(task.due):null;
     const divider=monday && previousMonday && monday.getTime()!==previousMonday.getTime()?weekDivider(monday):'';
@@ -592,8 +798,7 @@ function render(animate=false){
       caption='Просрочено на';
       label=-d+' '+dayUnit(-d);
     }
-    if(task.status!=='active'){caption='Статус';label=task.status==='completed'?'Завершена':'Отменена';}
-    return divider+`<article class="task ${state}" data-id="${task.id}"><button class="complete" data-action="complete" ${task.status!=='active'?'disabled':''} aria-label="Завершить: ${escape(task.title)}">${task.status==='completed'?'✓':task.status==='cancelled'?'−':''}</button><div class="task-content"><h3>${escape(task.title)}</h3>${task.tags.length?`<div class="task-tags">${tagPills(task.tags)}</div>`:''}${task.description?`<div class="description-space"><p class="task-description">${linkifyDescription(task.description)}</p></div>`:''}</div>${deadlineBlock(task,caption,label,today)}<details class="task-menu"><summary aria-label="Действия над задачей">⋮</summary><div class="menu-popup">${task.status==='active'?'<button data-action="edit"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16 12-12 4 4L8 20H4v-4Z M14 6l4 4"/></svg><span>Изменить</span></button><button data-action="copy"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h4"/></svg><span>Копировать</span></button><button class="danger" data-action="cancel"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m7 17 10-10"/></svg><span>Отменить задачу</span></button>':`<button data-action="restore">${task.status==='cancelled'?'Восстановить задачу':'Отменить выполнение'}</button><button class="danger" data-action="delete">Удалить</button>`}</div></details>${subtaskList(task)}</article>`;
+    return divider+`<article class="task ${state}" data-id="${task.id}"><button class="complete" data-action="complete" ${task.status!=='active'?'disabled':''} aria-label="Завершить: ${escape(task.title)}">${task.status==='completed'?'✓':task.status==='cancelled'?'−':''}</button><div class="task-content"><h3>${escape(task.title)}${repeatBadge(task.repeat)}</h3>${task.tags.length?`<div class="task-tags">${tagPills(task.tags)}</div>`:''}${taskDescription(task)}</div>${deadlineBlock(task,caption,label,today)}<details class="task-menu"><summary aria-label="Действия над задачей">⋮</summary><div class="menu-popup">${task.status==='active'?'<button data-action="edit"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16 12-12 4 4L8 20H4v-4Z M14 6l4 4"/></svg><span>Изменить</span></button><button data-action="copy"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h4"/></svg><span>Копировать</span></button><button class="danger" data-action="cancel"><svg class="task-action-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m7 17 10-10"/></svg><span>Отменить задачу</span></button>':`<button data-action="restore">${task.status==='cancelled'?'Восстановить задачу':'Отменить выполнение'}</button><button class="danger" data-action="delete">Удалить</button>`}</div></details>${subtaskList(task)}</article>`;
   }).join(''):`<div class="empty"><h2>${query?'Ничего не найдено':view==='active'?'Нет активных задач':'Нет задач'}</h2><p>${query?'Попробуйте другое название, описание или тег.':view==='active'?'':''}</p>${view==='active'&&!query?'<button class="primary" id="empty-create">＋ Создать задачу</button>':''}</div>`;
 
   visibleDeadlines=Array.from($('#tasks').querySelectorAll('.deadline [data-end]'),summary=>{
@@ -605,7 +810,8 @@ function render(animate=false){
     };
   });
   refreshDeadlines();
-  observeTileTags();
+  observeDescriptions();
+  observeTileRows();
   if($('#tags-dialog').open && !tagDrag && !tagOrderSaving)renderManagedTags();
   syncCompletions();
   for(const [id,state] of progressByTask){
@@ -669,7 +875,6 @@ function openSubtask(item=null){
   const form=$('#subtask-form');
   form.reset();
   $('#subtask-error').textContent='';
-  $('.subtask-hint').hidden=Boolean(item);
   $('#subtask-heading').textContent=item?'Изменить подзадачу':'Новая подзадача';
   form.querySelector('[type=submit]').textContent=item?'Сохранить':'Добавить';
   form.elements.title.value=item?.title??'';
@@ -748,7 +953,7 @@ function openTask(task=null){
   fields.every.value=task?.repeat?.every||2;
   fields.unit.value=task?.repeat?.unit||'days';
   draftSubtasks=structuredClone(task?.subtasks??[]);
-  renderDrafts(task?.tags || [...selectedTags]);
+  renderDrafts(task?.tags || [...viewFilters[view].selectedTags]);
   updateCounters('task');
   syncDurationFromDate();
   syncDueTime();
@@ -785,16 +990,16 @@ function syncDateFromDuration(){
   fields.due.value=new Date(targetDay*86400000).toISOString().slice(0,10);
 }
 const deadlineFields=$('#task-form').elements;
+function positionCursorTip(tip,x,y){
+  const width=tip.offsetWidth,height=tip.offsetHeight;
+  const left=x+width+22<=innerWidth?x+14:x-width-14;
+  const top=y+height+26<=innerHeight?y+18:y-height-10;
+  tip.style.left=Math.max(8,Math.min(left,innerWidth-width-8))+'px';
+  tip.style.top=Math.max(8,top)+'px';
+}
 function setupDayTip(field){
   const tip=field.querySelector('.day-tip');
   let timer,x,y;
-  function position(){
-    const width=tip.offsetWidth,height=tip.offsetHeight;
-    const left=x+width+22<=innerWidth?x+14:x-width-14;
-    const top=y+height+26<=innerHeight?y+18:y-height-10;
-    tip.style.left=Math.max(8,Math.min(left,innerWidth-width-8))+'px';
-    tip.style.top=Math.max(8,top)+'px';
-  }
   function hide(){
     clearTimeout(timer);
     if(tip.matches(':popover-open'))tip.hidePopover();
@@ -805,12 +1010,12 @@ function setupDayTip(field){
     timer=setTimeout(()=>{
       if(!field.matches(':hover') || !$('#task-dialog').open)return;
       tip.showPopover();
-      position();
+      positionCursorTip(tip,x,y);
     },300);
   });
   field.addEventListener('pointermove',event=>{
     x=event.clientX;y=event.clientY;
-    if(tip.matches(':popover-open'))position();
+    if(tip.matches(':popover-open'))positionCursorTip(tip,x,y);
   });
   field.addEventListener('pointerleave',hide);
   field.addEventListener('pointerdown',hide);
@@ -1335,9 +1540,12 @@ managedTags.addEventListener('keydown',event=>{
   [ids[from],ids[to]]=[ids[to],ids[from]];
   void saveTagOrder(ids,id);
 });
+function tagInUse(id){
+  return data.tasks.some(task=>taskTagIds(task).includes(id));
+}
 function renderManagedTags(){
   $('#managed-tags').innerHTML=data.tags.map(tag=>{
-    const used=data.tasks.some(task=>taskTagIds(task).includes(tag.id));
+    const used=tagInUse(tag.id);
     const reason=used?'Тег используется в задачах. Сначала уберите его из всех задач.':'Удалить тег';
     return `<div class="managed-tag" data-tag-id="${tag.id}"><button type="button" class="tag-drag-handle" aria-label="Переместить тег ${escape(tag.name)}" title="Перетащите или используйте стрелки вверх и вниз"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16 M4 12h16 M4 18h16"/></svg></button><span class="dot" style="--dot:${tag.color}"></span><span class="managed-tag-name">${escape(tag.name)}</span><button type="button" class="icon-button" data-tag-action="edit" aria-label="Изменить тег ${escape(tag.name)}" title="Изменить тег">${tagIcons.edit}</button><button type="button" class="icon-button tag-delete" data-tag-action="delete" aria-label="Удалить тег ${escape(tag.name)}${used?' — используется в задачах':''}" aria-disabled="${used}" title="${reason}">${tagIcons.remove}</button></div>`;
   }).join('');
@@ -1353,15 +1561,32 @@ function openTagEditor(tag=null){
 }
 $('#add-tag').onclick=()=>{renderManagedTags();$('#tags-error').textContent='';$('#tags-dialog').showModal();};
 $('#subtask-add-tag').onclick=$('#task-add-tag').onclick=$('#manager-create-tag').onclick=()=>openTagEditor();
-$('#managed-tags').onclick=async event=>{
+const tagMenu=$('#tag-context-menu');
+function openTagMenu(tagId,point){
+  tagMenu.dataset.tagId=tagId;
+  const remove=tagMenu.querySelector('[data-tag-action="delete"]');
+  const used=tagInUse(tagId);
+  remove.setAttribute('aria-disabled',String(used));
+  remove.title=used?'Сначала уберите тег из всех задач и подзадач.':'';
+  openTaskMenu(tagMenu,point);
+}
+tagMenu.onclick=managedTags.onclick=async event=>{
   const button=event.target.closest('[data-tag-action]');if(!button || tagDrag || tagOrderSaving)return;
+  const context=event.currentTarget===tagMenu;
+  if(context)closeTaskMenu(tagMenu);
+  const report=message=>{
+    if(context)toast(message);
+    else $('#tags-error').textContent=message;
+  };
+  if(button.dataset.tagAction==='create'){openTagEditor();return;}
   const tag=data.tags.find(tag=>tag.id===button.closest('[data-tag-id]').dataset.tagId);if(!tag)return;
   $('#tags-error').textContent='';
   if(button.dataset.tagAction==='edit'){openTagEditor(tag);return;}
-  if(data.tasks.some(task=>taskTagIds(task).includes(tag.id))){$('#tags-error').textContent='Нельзя удалить тег: он используется в задачах, включая завершённые и отменённые.';return;}
+  if(tagInUse(tag.id)){report('Тег используется в задачах или подзадачах, включая завершённые и отменённые.');return;}
   button.disabled=true;
   try{const token=await api(`/api/tags/${tag.id}`,'DELETE');toast('Тег удалён',token);}
-  catch(error){$('#tags-error').textContent=error.message;button.disabled=false;}
+  catch(error){report(error.message);}
+  finally{button.disabled=false;}
 };
 document.querySelectorAll('[data-close]').forEach(button=>button.onclick=()=>button.closest('dialog').close());
 function animateResults(grid,previous){
@@ -1443,15 +1668,14 @@ function setView(next){
 $('#navigation').onclick=$('#archive-navigation').onclick=event=>{
   const button=event.target.closest('[data-view]');
   if(!button)return;
-  setView(button.dataset.view);
-  selectedTags.clear();
-  excludedTags.clear();
+  setView(button.dataset.view===view?'active':button.dataset.view);
   renderResults();
 };
 $('#tag-navigation').onclick=event=>{
   const button=event.target.closest('[data-tag]');
   if(!button)return;
   const id=button.dataset.tag;
+  const {selectedTags,excludedTags,filteredCollapsed}=viewFilters[view];
   filteredCollapsed.clear();
   if(excludedTags.has(id)){
     excludedTags.delete(id);
@@ -1463,22 +1687,46 @@ $('#tag-navigation').onclick=event=>{
   }else{
     selectedTags.add(id);
   }
-  setView('active');
   renderResults();
 };
 $('#search').oninput=renderResults;
 $('#sort').onchange=renderResults;
-// Read and write in batches so fitting tags does not reflow the grid per card.
+// Keep the repeat interval inside the three visible lines, including on narrow tiles.
+function restoreTileTitle(title){
+  if(!title.dataset.fullTitle)return;
+  title.firstChild.data=title.dataset.fullTitle;
+  delete title.dataset.fullTitle;
+}
+function fitTileTitle(title){
+  restoreTileTitle(title);
+  if(title.scrollHeight<=title.clientHeight+1)return;
+  const text=title.firstChild;
+  title.dataset.fullTitle=text.data;
+  const chars=Array.from(text.data);
+  const shorten=count=>{text.data=chars.slice(0,count).join('').trimEnd()+'…';};
+  let low=0,high=chars.length-1;
+  while(low<high){
+    const mid=Math.ceil((low+high)/2);
+    shorten(mid);
+    if(title.scrollHeight<=title.clientHeight+1)low=mid;
+    else high=mid-1;
+  }
+  shorten(low);
+}
+const tileRowSelector='.task-tags, h3:has(> .repeat-badge)';
 const fittedWidths=new WeakMap();
-function fitTileTags(rows){
+function fitTileRows(rows){
   const changed=[];
+  const titles=[];
   for(const row of rows){
     const width=row.getBoundingClientRect().width;
     if(!width || fittedWidths.get(row)===width)continue;
     if(row.closest('.task').getAnimations().some(a=>a.id==='task-layout'))continue;
     fittedWidths.set(row,width);
-    changed.push(row);
+    if(row.matches('h3'))titles.push(row);
+    else changed.push(row);
   }
+  for(const title of titles)fitTileTitle(title);
   for(const row of changed){
     row.classList.remove('tags-fitted');
     row.querySelectorAll('.tag-overflow').forEach(tag=>tag.classList.remove('tag-overflow'));
@@ -1510,19 +1758,19 @@ function fitTileTags(rows){
     row.classList.add('tags-fitted');
   }
 }
-const tagObserver=new ResizeObserver(entries=>{
-  fitTileTags(entries.map(entry=>entry.target).filter(row=>row.closest('.tiles')));
+const tileRowObserver=new ResizeObserver(entries=>{
+  fitTileRows(entries.map(entry=>entry.target).filter(row=>row.closest('.tiles')));
 });
-const nearbyTags=new IntersectionObserver(entries=>{
+const nearbyTileRows=new IntersectionObserver(entries=>{
   for(const {target,isIntersecting} of entries){
-    if(isIntersecting)tagObserver.observe(target);
-    else tagObserver.unobserve(target);
+    if(isIntersecting)tileRowObserver.observe(target);
+    else tileRowObserver.unobserve(target);
   }
 },{rootMargin:'300px'});
-function observeTileTags(){
-  tagObserver.disconnect();
-  nearbyTags.disconnect();
-  for(const row of document.querySelectorAll('#tasks.tiles .task-tags'))nearbyTags.observe(row);
+function observeTileRows(){
+  tileRowObserver.disconnect();
+  nearbyTileRows.disconnect();
+  for(const row of $('#tasks.tiles')?.querySelectorAll(tileRowSelector)??[])nearbyTileRows.observe(row);
 }
 
 const taskTip=document.createElement('div');
@@ -1530,7 +1778,7 @@ taskTip.id='task-tip';
 taskTip.setAttribute('role','tooltip');
 taskTip.popover='manual';
 document.body.append(taskTip);
-let tipOwner,tipTimer;
+let tipOwner,tipTimer,tipX,tipY;
 function hideTaskTip(){
   clearTimeout(tipTimer);
   tipOwner?.removeAttribute('aria-describedby');
@@ -1543,16 +1791,53 @@ function scheduleHide(){
 }
 taskTip.onpointerenter=()=>clearTimeout(tipTimer);
 taskTip.onpointerleave=scheduleHide;
+function deadlineTipTarget(target){
+  if(!target?.closest)return null;
+  const group=target.closest('.deadline-activation, .deadline-due');
+  return group?.matches('.deadline-due')?group.querySelector('.deadline-summary[data-end]'):group;
+}
+function refreshDeadlineTip(){
+  const now=Date.now();
+  const remaining=Number(tipOwner.dataset.end)-now;
+  if(remaining<=0){hideTaskTip();return;}
+  taskTip.style.setProperty('--deadline-tip-color',getComputedStyle(tipOwner).color);
+  taskTip.textContent=detailedCountdown(displayRemaining(remaining));
+  if(!taskTip.matches(':popover-open'))taskTip.showPopover();
+  positionCursorTip(taskTip,tipX,tipY);
+  tipTimer=setTimeout(refreshDeadlineTip,1000-now%1000);
+}
+$('#tasks').addEventListener('pointermove',event=>{
+  if(!tipOwner?.dataset.end)return;
+  tipX=event.clientX;
+  tipY=event.clientY;
+  positionCursorTip(taskTip,tipX,tipY);
+});
 $('#tasks').addEventListener('pointerover',event=>{
-  const text=event.target.closest('.tiles .task-content h3, .tiles .description-space p, .tiles .task-tags');
-  if(!text || event.pointerType==='touch')return;
-  if(text===tipOwner){clearTimeout(tipTimer);return;}
+  if(event.pointerType==='touch')return;
+  if(event.target.closest('.repeat-badge')){hideTaskTip();return;}
+  const text=deadlineTipTarget(event.target) || event.target.closest('.tiles .task-content h3, .tiles .description-space p, .tiles .task-tags');
+  if(!text)return;
+  if(text===tipOwner){
+    if(!text.dataset.end)clearTimeout(tipTimer);
+    return;
+  }
   hideTaskTip();
+  if(text.dataset.end){
+    if(event.buttons)return;
+    tipOwner=text;
+    text.setAttribute('aria-describedby',taskTip.id);
+    taskTip.classList.add('deadline-tip');
+    tipX=event.clientX;
+    tipY=event.clientY;
+    refreshDeadlineTip();
+    return;
+  }
   const tags=text.classList.contains('task-tags')?Array.from(text.querySelectorAll('.tag-pill')):null;
-  const clipped=text.scrollHeight>text.clientHeight || text.clientHeight>text.parentElement.clientHeight;
+  const clipped=text.dataset.fullTitle || text.scrollHeight>text.clientHeight || text.clientHeight>text.parentElement.clientHeight;
   if(!clipped && !tags?.some(tag=>tag.classList.contains('tag-overflow') || tag.scrollWidth>tag.clientWidth))return;
   tipOwner=text;
   text.setAttribute('aria-describedby',taskTip.id);
+  taskTip.classList.remove('deadline-tip');
   const heading=document.createElement('strong');
   if(tags){
     heading.textContent='Теги · '+tags.length;
@@ -1561,7 +1846,7 @@ $('#tasks').addEventListener('pointerover',event=>{
     heading.textContent=text.matches('h3')?'Название задачи':'Описание задачи';
     const content=document.createElement('span');
     content.className='tip-text';
-    content.textContent=text.textContent;
+    content.textContent=text.dataset.fullTitle || text.textContent;
     taskTip.replaceChildren(heading,content);
   }
   taskTip.showPopover();
@@ -1575,7 +1860,9 @@ $('#tasks').addEventListener('pointerover',event=>{
   taskTip.style.top=Math.max(12,Math.min(y,innerHeight-height-12))+'px';
 });
 $('#tasks').addEventListener('pointerout',event=>{
-  if(tipOwner?.contains(event.target) && !tipOwner.contains(event.relatedTarget))scheduleHide();
+  if(tipOwner?.dataset.end){
+    if(deadlineTipTarget(event.relatedTarget)!==tipOwner)hideTaskTip();
+  }else if(tipOwner?.contains(event.target) && !tipOwner.contains(event.relatedTarget))scheduleHide();
 });
 window.addEventListener('resize',hideTaskTip);
 window.addEventListener('scroll',event=>{
@@ -1585,7 +1872,9 @@ document.addEventListener('keydown',event=>{if(event.key==='Escape')hideTaskTip(
 const viewButton=$('#task-view');
 function setTaskView(tiles){
   hideTaskTip();
-  if(!tiles){
+  if(tiles){
+    document.querySelectorAll('#tasks .description-moving').forEach(stopDescriptionMotion);
+  }else{
     const grid=$('#tasks');
     stopTileMoves(grid);
     for(const animation of grid.getAnimations({subtree:true})){
@@ -1593,7 +1882,14 @@ function setTaskView(tiles){
     }
   }
   $('#tasks').classList.toggle('tiles',tiles);
-  observeTileTags();
+  if(!tiles){
+    for(const title of $('#tasks').querySelectorAll('h3[data-full-title]')){
+      restoreTileTitle(title);
+      fittedWidths.delete(title);
+    }
+  }
+  observeDescriptions();
+  observeTileRows();
   viewButton.classList.toggle('show-list',tiles);
   viewButton.title=tiles?'Показать списком':'Показать плиткой';
   viewButton.setAttribute('aria-label',viewButton.title);
@@ -1624,7 +1920,7 @@ function taskLayout(grid){
     if(box.bottom>=top && box.top<=bottom)visible.add(card);
   }
   if(grid.classList.contains('tiles')){
-    fitTileTags(Array.from(visible,card=>card.querySelector('.task-tags')).filter(Boolean));
+    fitTileRows(Array.from(visible).flatMap(card=>Array.from(card.querySelectorAll(tileRowSelector))));
   }
   function measure(parent,box,selector){
     const left=box.left+parent.clientLeft,top=box.top+parent.clientTop;
@@ -1642,7 +1938,7 @@ function taskLayout(grid){
         borderTopStyle:'solid',borderLeftStyle:'solid',
         borderTopColor:style.borderTopColor,borderLeftColor:style.borderLeftColor
       });
-      if(element.matches('h3,.description-space,.subtask-name,.subtask-body .task-description')){
+      if(element.matches('h3:not([data-full-title]),.description-space,.subtask-name,.subtask-body .task-description')){
         const text=element.matches('.description-space')?element.firstElementChild:element;
         textBlocks.set(element,measureLines(text,rect));
       }
@@ -1677,7 +1973,7 @@ function taskLayout(grid){
         parts.get(element).overflow='visible';
       }
       if(element.matches('h3,.description-space'))parts.get(element).overflow='clip';
-      if(element.matches('.deadline'))measure(element,rect,':scope > div > *');
+      if(element.matches('.deadline'))measure(element,rect,'.deadline-activation > *, .deadline-summary > *, .deadline-details > *');
       if(element.matches('.subtasks'))measure(element,rect,':scope > *');
       if(element.matches('.subtask-toggle')){
         measure(element,rect,':scope > :is(.subtask-progress,.subtask-percent,.subtask-count)');
@@ -1785,6 +2081,7 @@ function lineFragment(layout,start,end){
     if(b<=a)continue;
     const run=document.createElement('span');
     run.textContent=node.data.slice(a,b).replace(/[\r\n]/g,'');
+    if(node.parentElement.matches('.repeat-badge'))run.className='repeat-badge';
     run.style.color=color;
     run.style.textDecorationLine=decoration;
     span.append(run);
@@ -1982,6 +2279,32 @@ $('#direction').onclick=()=>{
   renderResults();
 };
 const copyingTasks=new Set();
+document.addEventListener('contextmenu',event=>{
+  let target=event.target;
+  const overlay=target.closest('.menu-popup:popover-open');
+  if(overlay){
+    // A second right click can land on the menu covering the next tag or card.
+    overlay.style.pointerEvents='none';
+    target=document.elementFromPoint(event.clientX,event.clientY) || target;
+    overlay.style.pointerEvents='';
+    event.preventDefault();
+  }
+  const tag=target.closest('#tag-navigation [data-tag], #tasks .tag-pill[data-tag-id]');
+  const card=target.closest('#tasks .task');
+  if(!tag && !card){
+    closeTaskMenu($('.task-menu.expanded'));
+    return;
+  }
+  event.preventDefault();
+  hideTaskTip();
+  if(tag)openTagMenu(tag.dataset.tag || tag.dataset.tagId,event);
+  else openTaskMenu(card.querySelector('.task-menu'),event);
+});
+$('#tasks').addEventListener('focusin',event=>{
+  if(!event.target.matches('.description-link:focus-visible'))return;
+  const box=event.target.closest('#tasks:not(.tiles) .description-space');
+  if(box?.querySelector('.description-toggle[aria-expanded=false]:not([hidden])'))toggleDescription(box,false);
+});
 $('#tasks').onclick=async event=>{
   const trigger=event.target.closest('.task-menu summary');
   if(trigger){
@@ -1992,28 +2315,35 @@ $('#tasks').onclick=async event=>{
     return;
   }
   if(event.target.closest('#empty-create'))return openTask();
-  const button=event.target.closest('[data-action]');if(!button)return;
+  if(event.target.closest('a'))return;
+  const description=event.target.closest('#tasks:not(.tiles) .description-space');
+  if(description){
+    if(!description.querySelector('.description-toggle:not([hidden])'))return;
+    if(!event.target.closest('button') && !window.getSelection().isCollapsed)return;
+    toggleDescription(description);
+    return;
+  }
+  const note=event.target.closest('.subtask-body .task-description:not([inert])');
+  if(note && !window.getSelection().isCollapsed)return;
+  const button=note?note.closest('.subtask-body').querySelector('[data-action="note"]'):event.target.closest('[data-action]');
+  if(!button)return;
   const task=data.tasks.find(t=>t.id===button.closest('[data-id]').dataset.id);if(!task)return;
   if(button.dataset.action==='fold'){
     const open=button.getAttribute('aria-expanded')!=='true';
-    const collapsed=filteringByTags()?filteredCollapsed:collapsedTasks;
+    const collapsed=filteringByTags()?viewFilters[view].filteredCollapsed:collapsedTasks;
     if(open)collapsed.delete(task.id);else collapsed.add(task.id);
     setSubtasksOpen(button,open);
-    if(filteringByTags())return;
-    try{
-      if(collapsedTasks.size)localStorage.setItem(collapsedKey,JSON.stringify([...collapsedTasks]));
-      else localStorage.removeItem(collapsedKey);
-    }catch{ /* Keep the current view usable without browser storage. */ }
+    if(!filteringByTags())saveCollapsedIds(collapsedKey,collapsedTasks);
     return;
   }
   const row=button.closest('[data-child]');
   if(row){
     const id=row.dataset.child;
     if(button.dataset.action==='note'){
-      const key=`${task.id}/${id}`,open=!expandedNotes.has(key);
-      if(open)expandedNotes.add(key);else expandedNotes.delete(key);
-      row.querySelector('p').hidden=!open;
-      button.setAttribute('aria-expanded',String(open));
+      const key=`${task.id}/${id}`,open=collapsedNotes.has(key);
+      if(open)collapsedNotes.delete(key);else collapsedNotes.add(key);
+      setNoteOpen(button,open);
+      saveCollapsedIds(collapsedNotesKey,collapsedNotes);
     }else if(button.dataset.action==='check'){
       await changeCheck(task,task.subtasks.find(item=>item.id===id));
     }
@@ -2050,7 +2380,7 @@ let deletingTaskId=null, deleteTaskBusy=false;
 function openTaskDeletion(task){
   if(!['completed','cancelled'].includes(task.status))return;
   deletingTaskId=task.id;
-  $('#delete-task-description').textContent=`Задача «${task.title}» будет удалена. Статистика сохранится. На отмену будет 7 секунд.`;
+  $('#delete-task-description span:first-child').textContent=`Задача «${task.title}» будет удалена. Статистика сохранится.`;
   $('#delete-task-error').textContent='';
   $('#delete-task-dialog').showModal();
 }
@@ -2095,59 +2425,98 @@ $('#confirm-cancel-task').onclick=async()=>{
     $('#cancel-task-dialog').querySelectorAll('button:not(#toast button)').forEach(button=>button.disabled=false);
   }
 };
-function positionTaskMenu(menu){
+function positionTaskMenu(menu,point){
   const popup=menu.querySelector('.menu-popup');
+  popup.style.maxHeight='';
+  if(point){
+    // The top layer keeps the menu out of the card's filter and scroll clipping.
+    if(!popup.hasAttribute('popover'))popup.popover='manual';
+    if(!popup.matches(':popover-open'))popup.showPopover();
+    const gap=6;
+    const width=popup.offsetWidth,height=popup.offsetHeight;
+    const x=point.clientX,y=point.clientY;
+    const left=x+width+gap<=innerWidth?x:x-width;
+    const upwards=y+height+gap>innerHeight && y>innerHeight-y;
+    menu.classList.toggle('opens-up',upwards);
+    popup.style.left=Math.max(gap,Math.min(left,innerWidth-width-gap))+'px';
+    popup.style.top=Math.max(gap,Math.min(upwards?y-height:y,innerHeight-height-gap))+'px';
+    return;
+  }
+  if(popup.hasAttribute('popover')){
+    popup.removeAttribute('popover');
+    popup.style.left=popup.style.top='';
+  }
   const trigger=menu.querySelector('summary').getBoundingClientRect();
   const grid=$('#tasks');
   const top=Math.max(0,$('.toolbar').getBoundingClientRect().bottom);
   const bottom=getComputedStyle(grid).overflowY==='auto'
     ? Math.min(innerHeight,grid.getBoundingClientRect().bottom) : innerHeight;
   const above=trigger.top-top-6,below=bottom-trigger.bottom-6;
-  popup.style.maxHeight='';
   const height=popup.offsetHeight;
   const upwards=height>below && above>below;
   menu.classList.toggle('opens-up',upwards);
   const space=upwards?above:below;
   if(height>space)popup.style.maxHeight=Math.max(0,space)+'px';
 }
-let menuPageY,menuGridY;
-function openTaskMenu(menu){
+let menuPageY,menuGridY,menuMotion;
+function openTaskMenu(menu,point){
+  const previous=$('.task-menu.expanded');
+  const origin=point && !reducedMotion.matches && previous?.querySelector('.menu-popup:popover-open')?.getBoundingClientRect();
+  // Sample the current position before interrupting an earlier move.
+  menuMotion?.cancel();
+  if(previous && previous!==menu)closeTaskMenu(previous,Boolean(origin));
   const popup=menu.querySelector('.menu-popup');
+  if(origin)popup.style.transition='none';
   popup.inert=false;
-  if(!menu.open){
-    menu.open=true;
-    positionTaskMenu(menu);
-    // Resolve the initial transform on the chosen side before starting the transition.
-    popup.getBoundingClientRect();
-  }
+  menu.open=true;
+  positionTaskMenu(menu,point);
+  // Resolve the initial transform on the chosen side before starting the transition.
+  if(!origin)popup.getBoundingClientRect();
   menu.classList.add('expanded');
+  if(origin){
+    const destination=popup.getBoundingClientRect();
+    popup.style.transition='';
+    menuMotion=popup.animate([
+      {translate:`${origin.left-destination.left}px ${origin.top-destination.top}px`},
+      {translate:'0px 0px'}
+    ],{duration:220,easing:'cubic-bezier(.22,.75,.22,1)'});
+  }
   // Focus can queue a scroll event before the menu opens.
   menuPageY=window.scrollY;
   menuGridY=$('#tasks').scrollTop;
 }
-function closeTaskMenu(menu){
+function closeTaskMenu(menu,immediate=false){
   if(!menu || !menu.classList.contains('expanded'))return;
   const popup=menu.querySelector('.menu-popup');
+  if(immediate)popup.style.transition='none';
   popup.inert=true;
   menu.classList.remove('expanded');
   // Closing <details> immediately would hide the popup before it can fade out.
   const exit=popup.getAnimations().find(animation=>animation.transitionProperty==='opacity');
-  if(!exit){menu.open=false;return;}
   const finish=()=>{
-    if(!menu.classList.contains('expanded'))menu.open=false;
+    if(menu.classList.contains('expanded'))return;
+    if(popup.matches(':popover-open'))popup.hidePopover();
+    menu.open=false;
+    popup.style.transition='';
   };
+  if(!exit){finish();return;}
   exit.finished.then(finish,finish);
 }
 window.addEventListener('resize',()=>{
-  const menu=$('#tasks .task-menu.expanded');
-  if(menu)positionTaskMenu(menu);
+  const menu=$('.task-menu.expanded');
+  if(menu?.querySelector('[popover]'))closeTaskMenu(menu);
+  else if(menu)positionTaskMenu(menu);
+});
+document.addEventListener('keydown',event=>{
+  if(event.key==='Escape')closeTaskMenu($('.task-menu.expanded'));
 });
 function closeMenuOnScroll(){
-  const menu=$('#tasks .task-menu.expanded');
+  const menu=$('.task-menu.expanded');
   if(menu && (window.scrollY!==menuPageY || $('#tasks').scrollTop!==menuGridY))closeTaskMenu(menu);
 }
 window.addEventListener('scroll',closeMenuOnScroll);
 $('#tasks').addEventListener('scroll',closeMenuOnScroll);
+$('.sidebar-content').addEventListener('scroll',()=>closeTaskMenu(tagMenu));
 document.addEventListener('click',event=>{
   for(const menu of document.querySelectorAll('.task-menu.expanded')){
     if(!menu.contains(event.target))closeTaskMenu(menu);
@@ -2194,40 +2563,135 @@ $('#tag-form').onsubmit=async event=>{
   finally{button.disabled=false;}
 };
 let cleanupAction=null, cleanupTimer=null, cleanupReadyAt=0, cleanupBusy=false;
-const paletteOptions=Array.from($('#deadline-palette').querySelectorAll('input'));
-function applyPalette(value){
-  const option=paletteOptions.find(input=>input.value===value)??paletteOptions[0];
-  option.checked=true;
-  document.body.dataset.palette=option.value;
+const settingsDialog=$('#settings-dialog');
+const animationSelect=$('#completion-animation');
+let completionSeconds,undoSeconds;
+const preferences=new Map();
+function bindPreference(key,control,apply,read=()=>control.value){
+  preferences.set(key,apply);
+  let stored=null;
+  try{stored=localStorage.getItem(key);}catch{}
+  apply(stored);
+  control.addEventListener('change',()=>{
+    apply(read());
+    try{localStorage.setItem(key,read());}
+    catch{toast('Настройка применена, но браузер не разрешил её сохранить');}
+  });
 }
-try{applyPalette(localStorage.getItem('tasks-palette'));}catch{applyPalette(null);}
-$('#deadline-palette').onchange=event=>{
-  const value=event.target.value;
-  applyPalette(value);
-  try{localStorage.setItem('tasks-palette',value);}catch{toast('Палитра применена, но браузер не разрешил сохранить выбор');}
-};
-$('#dark-theme').checked=document.documentElement.dataset.theme==='dark';
-$('#dark-theme').onchange=event=>{
-  const theme=event.target.checked?'dark':'light';
-  document.documentElement.dataset.theme=theme;
-  try{localStorage.setItem('tasks-theme',theme);}catch{toast('Тема применена, но браузер не разрешил сохранить выбор');}
-};
+function bindSelect(key,select,onSelect){
+  bindPreference(key,select,value=>{
+    select.value=value;
+    if(select.selectedIndex<0)select.selectedIndex=0;
+    onSelect(select.value);
+  });
+}
+bindSelect('tasks-palette',$('#deadline-palette'),value=>document.body.dataset.palette=value);
+bindSelect('tasks-completion-animation',animationSelect,value=>{
+  for(const card of document.querySelectorAll('#tasks > .task:not(.closed,.completion-pending)')){
+    card.classList.toggle('fill-mode',value==='fill');
+  }
+});
+const themeSwitch=$('#dark-theme');
+const themeButton=$('#toggle-theme');
+themeButton.onclick=()=>themeSwitch.click();
+bindPreference('tasks-theme',themeSwitch,value=>{
+  themeSwitch.checked=value==='dark';
+  document.documentElement.dataset.theme=themeSwitch.checked?'dark':'light';
+  themeButton.title=themeSwitch.checked?'Включить светлую тему':'Включить тёмную тему';
+  themeButton.setAttribute('aria-label',themeButton.title);
+},()=>themeSwitch.checked?'dark':'light');
+function bindDuration(input,setSeconds){
+  const buttons=input.parentElement.querySelectorAll('[data-step]');
+  input.max=maxTimerSeconds;
+  let seconds=Number(input.defaultValue);
+  bindPreference('tasks-'+input.id,input,value=>{
+    const n=Number(value);
+    if(value===null)seconds=Number(input.defaultValue);
+    else if(value!=='' && Number.isFinite(n))seconds=Math.max(1,Math.min(maxTimerSeconds,Math.round(n)));
+    input.value=seconds;
+    setSeconds(seconds);
+    for(const button of buttons)button.disabled=Number(button.dataset.step)<0?seconds===1:seconds===maxTimerSeconds;
+  });
+  for(const button of buttons){
+    button.onclick=()=>{
+      input.value=seconds+Number(button.dataset.step);
+      input.dispatchEvent(new Event('change',{bubbles:true}));
+    };
+  }
+  input.addEventListener('focus',()=>input.select());
+  input.addEventListener('keydown',event=>{
+    if(event.key==='Enter')input.blur();
+  });
+}
+bindDuration($('#completion-duration'),value=>completionSeconds=value);
+bindDuration($('#undo-duration'),value=>{
+  undoSeconds=value;
+  for(const label of document.querySelectorAll('[data-undo-time]'))label.textContent=value;
+});
 window.addEventListener('storage',event=>{
-  if(event.key==='tasks-palette' || event.key===null)applyPalette(event.newValue);
+  if(event.key===null){
+    for(const apply of preferences.values())apply(null);
+  }else preferences.get(event.key)?.(event.newValue);
   if(event.key===collapsedKey || event.key===null){
-    collapsedTasks=loadCollapsedTasks();
+    collapsedTasks=loadCollapsedIds(collapsedKey);
     if(!filteringByTags())document.querySelectorAll('#tasks .subtask-toggle').forEach(button=>{
       setSubtasksOpen(button,!collapsedTasks.has(button.closest('.task').dataset.id));
     });
   }
-  if(event.key==='tasks-theme' || event.key===null){
-    const dark=event.key!==null && event.newValue==='dark';
-    document.documentElement.dataset.theme=dark?'dark':'light';
-    $('#dark-theme').checked=dark;
+  if(event.key===collapsedNotesKey || event.key===null){
+    collapsedNotes=loadCollapsedIds(collapsedNotesKey);
+    for(const button of document.querySelectorAll('#tasks > .task [data-action="note"]')){
+      const key=`${button.closest('.task').dataset.id}/${button.closest('[data-child]').dataset.child}`;
+      setNoteOpen(button,!collapsedNotes.has(key));
+    }
+  }
+  if(event.key===collapsedDescriptionsKey || event.key===null){
+    collapsedDescriptions=loadCollapsedIds(collapsedDescriptionsKey);
+    if(!$('#tasks.tiles')){
+      stopViewTransition($('#tasks'));
+      observeDescriptions();
+    }
   }
 });
-$('#open-settings').onclick=()=>$('#settings-dialog').showModal();
-$('#open-about').onclick=()=>$('#about-dialog').showModal();
+const categoryToggles=settingsDialog.querySelectorAll('.category-toggle');
+function setCategoryOpen(toggle,open){
+  toggle.setAttribute('aria-expanded',String(open));
+  document.getElementById(toggle.getAttribute('aria-controls')).inert=!open;
+}
+for(const toggle of categoryToggles){
+  toggle.onclick=()=>setCategoryOpen(toggle,toggle.getAttribute('aria-expanded')!=='true');
+}
+$('#open-settings').onclick=()=>{
+  for(const toggle of categoryToggles)setCategoryOpen(toggle,false);
+  settingsDialog.showModal();
+  settingsDialog.scrollTop=0;
+};
+const releaseNotes=$('#about-dialog .release-notes');
+releaseNotes.addEventListener('toggle',event=>{
+  const release=event.target;
+  if(release.open || !$('#about-dialog').open)return;
+  const offset=release.getBoundingClientRect().top-releaseNotes.getBoundingClientRect().top-releaseNotes.clientTop;
+  if(offset>=0)return;
+  // Keep the sticky heading in view as the part above the viewport shrinks.
+  const target=releaseNotes.scrollTop+offset;
+  const contentHeight=()=>release.clientHeight-release.firstElementChild.offsetHeight;
+  const initial=contentHeight();
+  if(!initial){releaseNotes.scrollTop=target;return;}
+  const observer=new ResizeObserver(()=>{
+    const remaining=contentHeight();
+    const folding=!release.open && $('#about-dialog').open;
+    if(folding)releaseNotes.scrollTop=target-offset*remaining/initial;
+    if(!folding || !remaining)observer.disconnect();
+  });
+  observer.observe(release);
+},true);
+$('#open-about').onclick=()=>{
+  for(const release of releaseNotes.querySelectorAll('details')){
+    release.open=release===releaseNotes.firstElementChild;
+  }
+  $('#about-dialog').showModal();
+  releaseNotes.scrollTop=0;
+};
 let importPayload=null,importBusy=false;
 $('#export-data').onclick=()=>{
   const link=document.createElement('a');link.href='/api/export';link.download=`tasks-${dateKey()}.json`;
@@ -2255,20 +2719,20 @@ $('#confirm-import').onclick=async()=>{
   for(const id of [...pendingCompletions.keys()])cancelCompletion(id);
   try{
     const token=await api('/api/import','POST',importPayload);
-    setView('active');selectedTags.clear();excludedTags.clear();$('#search').value='';render();
+    setView('active');viewFilters=createViewFilters();$('#search').value='';render();
     $('#import-dialog').close();toast('База данных импортирована',token);
   }catch(error){$('#import-error').textContent=error.message;}
   finally{importBusy=false;$('#import-dialog').querySelectorAll('button:not(#toast button)').forEach(button=>button.disabled=false);}
 };
 
-$('#settings-dialog').addEventListener('click',event=>{
+settingsDialog.addEventListener('click',event=>{
   const button=event.target.closest('[data-cleanup]');
   if(!button || cleanupBusy)return;
   cleanupAction=button.dataset.cleanup;
   $('#cleanup-title').textContent=cleanupAction==='statistics'?'Очистить статистику?':'Удалить закрытые задачи?';
-  $('#cleanup-description').textContent=cleanupAction==='statistics'
-    ? 'Все статистические показатели будут сброшены. Задачи и теги сохранятся. На отмену будет 7 секунд.'
-    : 'Все завершённые и отменённые задачи будут удалены. Активные задачи, теги и статистика сохранятся. На отмену будет 7 секунд.';
+  $('#cleanup-description span:first-child').textContent=cleanupAction==='statistics'
+    ? 'Все статистические показатели будут сброшены. Задачи и теги сохранятся.'
+    : 'Все завершённые и отменённые задачи будут удалены. Активные задачи, теги и статистика сохранятся.';
   $('#cleanup-error').textContent='';
   clearInterval(cleanupTimer);
   cleanupReadyAt=performance.now()+3000;

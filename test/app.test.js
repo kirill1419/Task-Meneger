@@ -27,7 +27,7 @@ test('API persists, rejects duplicate tags, and creates one recurrence atomicall
   const dir=await mkdtemp(path.join(os.tmpdir(),'ritm-test-'));
   const dbFile=path.join(dir,'db.json');let child;
   async function start(){
-    child=spawn(process.execPath,['server.js'],{env:{...process.env,PORT:'3197',DB_FILE:dbFile},stdio:['ignore','pipe','pipe']});
+    child=spawn(process.execPath,['server.js'],{cwd:new URL('../',import.meta.url),env:{...process.env,PORT:'3197',DB_FILE:dbFile},stdio:['ignore','pipe','pipe']});
     await Promise.race([once(child.stdout,'data'),new Promise((_,reject)=>{const timer=setTimeout(()=>reject(new Error('Server did not start')),5000);timer.unref();})]);
   }
   async function request(url,method='GET',body){const res=await fetch('http://127.0.0.1:3197'+url,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});return {status:res.status,data:await res.json(),token:res.headers.get('X-Undo-Token')};}
