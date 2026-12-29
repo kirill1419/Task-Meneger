@@ -115,7 +115,7 @@ main{padding:40px 10px 30px;min-width:0}
 .cleanup-confirm{background:#df4f60;min-width:125px}
 .cleanup-confirm:hover{background:#c63e50}
 .cleanup-confirm:disabled{background:#ebc2c8;color:#fff;cursor:not-allowed;opacity:1;box-shadow:none}
-:root{color-scheme:light}
+:root{color-scheme:light;--page-bg:#fff;background:var(--page-bg)}
 .theme-setting{position:relative;cursor:pointer}
 .theme-setting input{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .theme-switch{width:42px;height:24px;flex-shrink:0;background:#c5ccd8;border-radius:20px;padding:3px;transition:background .15s}
@@ -123,8 +123,8 @@ main{padding:40px 10px 30px;min-width:0}
 .theme-setting input:checked+.theme-switch{background:#246cff}
 .theme-setting input:checked+.theme-switch::before{transform:translateX(18px)}
 .theme-setting input:focus-visible+.theme-switch{outline:2px solid #8ca9ff;outline-offset:3px}
-:root[data-theme=dark]{color-scheme:dark;background:#14171d;color:#e8ecf3;--line:#303642;--blue:#397bff}
-[data-theme=dark] body,[data-theme=dark] main{background:#14171d;color:#e8ecf3}
+:root[data-theme=dark]{color-scheme:dark;--page-bg:#14171d;color:#e8ecf3;--line:#303642;--blue:#397bff}
+[data-theme=dark] body,[data-theme=dark] main{background:var(--page-bg);color:#e8ecf3}
 [data-theme=dark] .sidebar,[data-theme=dark] .insights{background:#191e26;border-color:#303642}
 [data-theme=dark] .task,[data-theme=dark] .stat-card,[data-theme=dark] dialog,[data-theme=dark] .menu-popup{background:#202630;color:#e8ecf3;box-shadow:0 3px 10px #0002}
 [data-theme=dark] .stat-card,[data-theme=dark] dialog,[data-theme=dark] .menu-popup,[data-theme=dark] .toolbar{border-color:#343d4c}
@@ -174,6 +174,15 @@ main{padding:40px 10px 30px;min-width:0}
 .task.completion-pending:not(.fill-mode) h3{text-decoration:line-through;text-decoration-thickness:1px}
 .task-pixels{position:fixed;inset:0;pointer-events:none;z-index:30;overflow:hidden}
 .task-pixels i{position:absolute;display:block;pointer-events:none;will-change:transform,opacity}
+.ice-cracks{
+  position:absolute;left:-2px;top:-1px;width:calc(100% + 3px);height:calc(100% + 2px);
+  z-index:6;border-radius:inherit;overflow:hidden;pointer-events:none;fill:none;
+}
+.ice-cracks path{vector-effect:non-scaling-stroke;stroke:var(--page-bg);stroke-width:2.2px;stroke-linecap:round;stroke-linejoin:bevel}
+.ice-cracks path:nth-child(2){stroke-width:1.2px}
+.task-shards{position:fixed;pointer-events:none;z-index:30}
+.task-shards>.task{position:absolute;inset:0;width:100%;height:100%;box-shadow:none}
+@media(prefers-reduced-motion:reduce){.ice-cracks,.task-shards{display:none}}
 @media(prefers-reduced-motion:reduce){.task.completion-pending:not(.fill-mode) .task-content{transition:none}}
 /* Keep page geometry independent of the task list's content size. */
 html{scrollbar-gutter:stable}
@@ -270,21 +279,21 @@ html{scrollbar-gutter:stable}
 [data-theme=dark] .bar-count{color:#c8d3e7}
 [data-theme=dark] .weekly-task-row{border-color:#343d4c}
 [data-theme=dark] .weekly-task-row small{color:#acb5c4}
-#tasks:not(.tiles) .description-space:has(> .description-toggle:not([hidden])){
+:is(#tasks,.task-shards):not(.tiles) .description-space:has(> .description-toggle:not([hidden])){
   --arrow-width:1.25em;position:relative;cursor:pointer;
 }
-#tasks:not(.tiles) .description-space:has(> .description-toggle:not([hidden])) > p{
+:is(#tasks,.task-shards):not(.tiles) .description-space:has(> .description-toggle:not([hidden])) > p{
   overflow:clip;
 }
 /* Reserve space only on line two, keeping the first line at full width. */
-#tasks:not(.tiles) .description-space:has(> .description-toggle[aria-expanded=false]:not([hidden])) > p::before{
+:is(#tasks,.task-shards):not(.tiles) .description-space:has(> .description-toggle[aria-expanded=false]:not([hidden])) > p::before{
   content:"";float:right;height:2lh;shape-outside:inset(1lh 0 0);
   width:calc(100% - var(--first-line) + var(--arrow-width));
 }
-#tasks:not(.tiles) .description-space:has(> .description-toggle[aria-expanded=true]:not([hidden])) > p::after{
+:is(#tasks,.task-shards):not(.tiles) .description-space:has(> .description-toggle[aria-expanded=true]:not([hidden])) > p::after{
   content:"\00a0\00a0\00a0";padding-right:var(--arrow-width);
 }
-#tasks:not(.tiles) .description-space:has(> .description-toggle[aria-expanded=false]:not([hidden])) > p:not(.description-moving){
+:is(#tasks,.task-shards):not(.tiles) .description-space:has(> .description-toggle[aria-expanded=false]:not([hidden])) > p:not(.description-moving){
   display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;
 }
 .tiles .description-toggle{display:none}
@@ -420,7 +429,9 @@ button[aria-expanded=true]>.description-arrow{transform:rotate(180deg)}
 .setting-row select{flex:none;width:208px;justify-content:space-between;cursor:pointer}
 .setting-row select:hover,.setting-row select:open,.duration-control:focus-within{border-color:var(--blue)}
 .setting-row selectedcontent{display:flex;align-items:center;gap:9px}
-.palette-sample,.completion-sample{width:37px;display:grid;place-items:center;flex:none;height:16px}
+.palette-sample,.completion-sample,.breakup-sample{width:37px;display:grid;place-items:center;flex:none;height:16px}
+.breakup-sample{fill:#35a875}
+[data-theme=dark] .breakup-sample{fill:#73d6a3}
 .palette-sample{
   background:
     radial-gradient(circle at 5px 50%,var(--due-72h) 4.5px,transparent 5px),
@@ -970,8 +981,8 @@ button:is(.subtask-toggle,.subtask-name):active{transform:none}
 .toolbar{flex-wrap:wrap;height:auto;min-height:60px;row-gap:10px}
 .search{flex-basis:135px}
 .search input{min-width:0}
+:is(#tasks,.task-shards).tiles{--tile-gap:13px;--tile-height:280px;--tile-padding:13px}
 #tasks.tiles{
-  --tile-gap:13px;--tile-height:280px;--tile-padding:13px;
   gap:var(--tile-gap);overflow-x:clip;
   grid-template-columns:repeat(auto-fill,minmax(min(175px,50% - var(--tile-gap)/2),1fr));
 }
@@ -1005,18 +1016,18 @@ button:is(.subtask-toggle,.subtask-name):active{transform:none}
 .result-exit>.task{width:100%;height:100%}
 .deadline-summary,.deadline-details{display:contents}
 .deadline-due,.deadline-activation{width:fit-content;max-width:100%;margin-left:auto}
-#tasks:not(.tiles) .deadline-activation{margin-bottom:8px}
-#tasks:not(.tiles) .waiting .deadline{width:128px}
+:is(#tasks,.task-shards):not(.tiles) .deadline-activation{margin-bottom:8px}
+:is(#tasks,.task-shards):not(.tiles) .waiting .deadline{width:128px}
 @media(max-width:760px){
-  #tasks:not(.tiles) .waiting .deadline{width:112px}
+  :is(#tasks,.task-shards):not(.tiles) .waiting .deadline{width:112px}
 }
 .deadline time span{white-space:nowrap}
 .deadline time{line-height:1.4;white-space:nowrap}
-#tasks:not(.tiles) .deadline:has(time){min-width:min-content}
+:is(#tasks,.task-shards):not(.tiles) .deadline:has(time){min-width:min-content}
 .deadline time span{display:inline-block}
-#tasks:not(.tiles) .deadline-details time span{display:block}
+:is(#tasks,.task-shards):not(.tiles) .deadline-details time span{display:block}
 @media(max-width:760px){
-  #tasks:not(.tiles) .task:not(.closed) .deadline:has(time span){min-width:94px}
+  :is(#tasks,.task-shards):not(.tiles) .task:not(.closed) .deadline:has(time span){min-width:94px}
 }
 .deadline :is(small,strong,time){width:fit-content;max-width:100%;margin-left:auto}
 .tiles .deadline{
@@ -1037,9 +1048,9 @@ button:is(.subtask-toggle,.subtask-name):active{transform:none}
 .closed .deadline-summary{display:flex;flex-direction:column;align-items:flex-end;gap:3px}
 .closed .deadline-summary :is(strong,time){margin:0;font-variant-numeric:tabular-nums}
 .deadline strong{font-variant-numeric:tabular-nums}
-#tasks:not(.tiles) .deadline-summary[data-end] small:empty + strong{font-size:18px}
+:is(#tasks,.task-shards):not(.tiles) .deadline-summary[data-end] small:empty + strong{font-size:18px}
 @media(max-width:760px){
-  #tasks:not(.tiles) .deadline-summary[data-end] small:empty + strong{font-size:13px}
+  :is(#tasks,.task-shards):not(.tiles) .deadline-summary[data-end] small:empty + strong{font-size:13px}
 }
 @container (max-width:165px){
   .tiles .deadline small{font-size:11px}
@@ -1101,7 +1112,7 @@ button:is(.subtask-toggle,.subtask-name):active{transform:none}
 }
 .tiles .fill-mode .completion-message{font-size:clamp(16px,16cqi,26px);justify-content:center}
 @media(max-width:760px){
-  #tasks:not(.tiles) .fill-mode .completion-message{font-size:14px}
+  :is(#tasks,.task-shards):not(.tiles) .fill-mode .completion-message{font-size:14px}
 }
 .task.fill-mode.completion-pending{--completion-progress:1}
 .task.fill-mode.completion-pending .deadline-due{pointer-events:none}
@@ -1168,15 +1179,15 @@ button:is(.subtask-toggle,.subtask-name):active{transform:none}
 .tiles .subtask-name{font-size:13px;line-height:18px}
 .task:has(.task-menu[open]){z-index:5}
 @media(max-width:420px){
-  #tasks.tiles{--tile-padding:10px}
+  :is(#tasks,.task-shards).tiles{--tile-padding:10px}
   .tiles .task h3{font-size:15px}
   .tiles .task-menu .menu-popup:not([popover]){min-width:0;width:calc(50vw - 33px)}
 }
 @media(max-width:380px){
   .tiles .task h3:has(> .repeat-badge){margin:22px 0 6px}
-  #tasks:not(.tiles) .task:has(.repeat-badge){flex-wrap:wrap;row-gap:4px}
-  #tasks:not(.tiles) .task-content:has(.repeat-badge){flex-basis:150px}
-  #tasks:not(.tiles) .task-content:has(.repeat-badge) + .deadline{margin-left:auto;padding-top:0}
+  :is(#tasks,.task-shards):not(.tiles) .task:has(.repeat-badge){flex-wrap:wrap;row-gap:4px}
+  :is(#tasks,.task-shards):not(.tiles) .task-content:has(.repeat-badge){flex-basis:150px}
+  :is(#tasks,.task-shards):not(.tiles) .task-content:has(.repeat-badge) + .deadline{margin-left:auto;padding-top:0}
 }
 
 .tiles .task.resizing{overflow:clip}

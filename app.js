@@ -424,6 +424,143 @@ function syncCheckmark(mark,done,pending){
   );
   timer.startTime=pending.startedAt;
 }
+// Bend the entire fracture pattern on one irregular triangular mesh. Splitting at
+// each grid crossing keeps both sides identical even where another crack joins.
+function iceMesh(width,height){
+  const step=Math.max(15,Math.sqrt(width*height/400));
+  const cols=2*Math.max(2,Math.round(width/(2*step)));
+  const rows=2*Math.max(2,Math.round(height/(2*step)));
+  const nodes=Array.from({length:rows+1},(_,y)=>Array.from({length:cols+1},(_,x)=>{
+    const fixed=!x || !y || x===cols || y===rows || (x===cols/2 && y===rows/2);
+    const jitter=()=>fixed?0:(Math.random()-.5)*.48;
+    return [(x+jitter())*100/cols,(y+jitter())*100/rows];
+  }));
+  function project(x,y){
+    x=Math.max(0,Math.min(cols,x));y=Math.max(0,Math.min(rows,y));
+    const i=Math.min(Math.floor(x),cols-1),j=Math.min(Math.floor(y),rows-1);
+    const u=x-i,v=y-j,diagonal=Math.max(0,u+v-1);
+    return [0,1].map(k=>nodes[j][i][k]*(1-u-v+diagonal)+nodes[j][i+1][k]*(u-diagonal)
+      +nodes[j+1][i][k]*(v-diagonal)+nodes[j+1][i+1][k]*diagonal);
+  }
+  return ([x,y],[u,v])=>{
+    x*=cols/100;y*=rows/100;u*=cols/100;v*=rows/100;
+    const stops=[0,1];
+    for(const [a,b] of [[x,u],[y,v],[x+y,u+v]]){
+      for(let n=Math.floor(Math.min(a,b))+1;n<Math.max(a,b);n++)stops.push((n-a)/(b-a));
+    }
+    return stops.sort((a,b)=>a-b).filter((t,i)=>!i || t-stops[i-1]>1e-8)
+      .map(t=>project(x+(u-x)*t,y+(v-y)*t));
+  };
+}
+// Use percentages so the cracks and the edges of the pieces still agree after a resize.
+function iceFracture(card){
+  const random=(min,max)=>min+Math.random()*(max-min);
+  const between=([x,y],[u,v],t)=>[x+(u-x)*t,y+(v-y)*t];
+  const center=[50,50];
+  const width=card.offsetWidth,height=card.offsetHeight,aspect=width/height;
+  const count=aspect>2.5 || aspect<.4?88:64;
+  const cracks=[],shards=[];
+  // Give larger pieces more chances to split, while keeping a mix of sizes.
+  function addShard(points){
+    const area=points.reduce((sum,[x,y],i)=>{
+      const [u,v]=points[(i+1)%points.length];
+      return sum+x*v-y*u;
+    },0)/2;
+    shards.push({points,priority:area*random(.35,1.65)});
+  }
+  // Follow the rounded card outline so the exposed sides end at its corners.
+  const radius=parseFloat(getComputedStyle(card).borderTopLeftRadius);
+  const rx=radius*100/width,ry=radius*100/height;
+  const outline=[[rx,ry],[100-rx,ry],[100-rx,100-ry],[rx,100-ry]];
+  addShard(outline.flatMap(([x,y],corner)=>Array.from({length:4},(_,j)=>{
+    const angle=Math.PI+(corner+j/3)*Math.PI/2;
+    return [x+rx*Math.cos(angle),y+ry*Math.sin(angle)];
+  })));
+  // Cut one convex piece at a time. Both fragments share the exact same crack.
+  while(shards.length<count){
+    const index=shards.reduce((best,item,i)=>item.priority>shards[best].priority?i:best,0);
+    const [shard]=shards.splice(index,1);
+    const points=shard.points;
+    const lengths=points.map(([x,y],i)=>{
+      const [u,v]=points[(i+1)%points.length];
+      return Math.hypot((u-x)*aspect,v-y)*random(.7,1.3);
+    });
+    const start=lengths.indexOf(Math.max(...lengths));
+    const ring=points.slice(start).concat(points.slice(0,start));
+    // Only the first crack crosses the centre. Later ones stop at an existing edge.
+    const first=cracks.length===0;
+    // Sample by edge length so short corner arcs don't attract most of the cuts.
+    let remaining=Math.random()*(lengths.reduce((sum,n)=>sum+n,0)-lengths[start]);
+    let end=first?ring.length/2:1;
+    while(!first && end<ring.length-1){
+      remaining-=lengths[(start+end)%ring.length];
+      if(remaining<=0)break;
+      end++;
+    }
+    const t=random(.22,.78);
+    const a=between(ring[0],ring[1],t);
+    const b=between(ring[end],ring[(end+1)%ring.length],first?t:random(.16,.84));
+    cracks.push([a,b]);
+    addShard([a,...ring.slice(1,end+1),b]);
+    addShard([b,...ring.slice(end+1),ring[0],a]);
+  }
+  // Keep both pauses uneven along the rim, with each stage advancing inwards.
+  const rim=[];
+  for(let side=0;side<4;side++){
+    const steps=side%2?4:8;
+    for(let i=0;i<steps;i++){
+      const t=100*i/steps;
+      const [x,y]=[[t,0],[100,t],[100-t,100],[0,100-t]][side];
+      rim.push({x,y,stops:[0,random(.21,.37),random(.5,.71),1]});
+    }
+  }
+  const bend=iceMesh(width,height);
+  const lines=cracks.map(([a,b])=>bend(a,b));
+  const pieces=shards.map(({points})=>points.flatMap((p,i)=>bend(p,points[(i+1)%points.length]).slice(0,-1)));
+  const strokes=[lines.slice(0,6),lines.slice(6)];
+  return {center,strokes,pieces,rim};
+}
+function syncCracks(card,pending){
+  const existing=card.querySelector('.ice-cracks');
+  if(!pending?.shatter || reducedMotion.matches){existing?.remove();return;}
+  if(existing)return;
+  pending.fracture??=iceFracture(card);
+  const {strokes,rim}=pending.fracture;
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.classList.add('ice-cracks');
+  svg.setAttribute('aria-hidden','true');
+  svg.setAttribute('viewBox','0 0 100 100');
+  svg.setAttribute('preserveAspectRatio','none');
+  card.append(svg);
+  const fracture=pending.fracture;
+  requestAnimationFrame(()=>{
+    if(card.isConnected && card.contains(svg))prepareIceTexture(card,fracture);
+  });
+  for(const lines of strokes){
+    const path=document.createElementNS(svg.namespaceURI,'path');
+    path.setAttribute('d',lines.map(points=>'M'+points.join('L')).join(''));
+    svg.append(path);
+  }
+  const fromEdges=stage=>{
+    const hole=rim.map(({x,y,stops})=>{
+      const t=stops[stage];
+      return `${x+(50-x)*t}% ${y+(50-y)*t}%`;
+    });
+    return `polygon(evenodd,0% 0%,100% 0%,100% 100%,0% 100%,0% 0%,${hole.join(',')},${hole[0]})`;
+  };
+  // Shorter holds keep all three bursts inside the one-second timer too.
+  const step=75,pause=pending.duration===1000?230:420;
+  const duration=3*step+2*pause+30;
+  const timing={duration,delay:pending.duration-duration,fill:'both'};
+  const frames=[{clipPath:fromEdges(0),offset:0,easing:'ease-out'}];
+  for(let stage=1;stage<=3;stage++){
+    const clipPath=fromEdges(stage);
+    const end=stage*step+(stage-1)*pause;
+    frames.push({clipPath,offset:end/duration},
+      {clipPath,offset:stage===3?1:(end+pause)/duration,easing:'ease-out'});
+  }
+  svg.animate(frames,timing).startTime=pending.startedAt;
+}
 function syncCompletions(){
   document.querySelectorAll('#tasks .task').forEach(card=>{
     const pending=pendingCompletions.get(card.dataset.id);
@@ -445,6 +582,7 @@ function syncCompletions(){
     }
     card.classList.toggle('fill-mode',pending?.fill ?? (animationSelect.value==='fill'));
     card.classList.toggle('completion-pending',Boolean(pending));
+    syncCracks(card,pending);
     if(removeCopies){
       const wipe=card.getAnimations().find(animation=>animation.transitionProperty==='--completion-progress');
       if(wipe)wipe.finished.then(removeCopies,removeCopies);
@@ -473,10 +611,171 @@ function cancelCompletion(id){
   const pending=pendingCompletions.get(id);if(!pending || pending.saving)return;
   clearTimeout(pending.timer);pendingCompletions.delete(id);syncCompletions();
 }
+// Rasterize the card once during the countdown instead of moving a large DOM
+// tree for every fragment. Keep the viewport width for the responsive rules.
+function prepareIceTexture(card,fracture){
+  const width=card.offsetWidth,height=card.offsetHeight;
+  const sheet=document.querySelector('link[rel=stylesheet]')?.sheet;
+  if(!sheet || !width || !height || height>8192)return;
+  const source=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  source.setAttribute('width',Math.max(innerWidth,width));
+  source.setAttribute('height',height);
+  source.setAttribute('data-theme',document.documentElement.dataset.theme);
+  const object=document.createElementNS(source.namespaceURI,'foreignObject');
+  object.setAttribute('width',width);
+  object.setAttribute('height',height);
+  const style=document.createElement('style');
+  try{style.textContent=Array.from(sheet.cssRules,rule=>rule.cssText).join('\n');}
+  catch{return;} // Fall back to the card colour if the stylesheet isn't readable.
+  const host=document.createElement('div');
+  host.className=card.closest('.tiles')?'task-shards tiles':'task-shards';
+  host.style.cssText='position:relative;width:100%;height:100%';
+  const copy=card.cloneNode(true);
+  copy.querySelectorAll('.menu-popup,.completion-copy,.completion-timer circle,.ice-cracks').forEach(el=>el.remove());
+  const scroll=card.querySelector('.subtask-panel ul')?.scrollTop;
+  if(scroll)copy.querySelector('.subtask-panel ul').style.transform='translateY(-'+scroll+'px)';
+  host.append(copy);
+  object.append(style,host);
+  source.append(object);
+  const image=new Image();
+  image.onload=()=>{
+    const texture=document.createElement('canvas');
+    texture.width=width;texture.height=height;
+    texture.getContext('2d',{willReadFrequently:true}).drawImage(image,0,0);
+    fracture.texture=texture;
+  };
+  image.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(new XMLSerializer().serializeToString(source));
+}
+function shardColors(card){
+  const style=getComputedStyle(card);
+  const face=card.classList.contains('fill-mode')?style.getPropertyValue('--completion-green').trim():style.backgroundColor;
+  const mix=(color,percent)=>`color-mix(in srgb, ${face}, ${color} ${percent}%)`;
+  return {face,light:mix('black',7),mid:mix('black',13),shadow:mix('black',20),deep:mix('black',26),
+    reflection:mix('white',30),highlight:mix('white',65)};
+}
+// Draw a solid prism from the projected front and rear outlines of each shard.
+function drawIce(ctx,polygon,matrix,width,height,thickness,px,py,texture,colors){
+  const m=matrix,cx=width/2,cy=height/2;
+  const project=(x,y,z)=>{
+    const scale=900/(900-m.m13*x-m.m23*y-m.m33*z-m.m43);
+    return [cx+(m.m11*x+m.m21*y+m.m31*z+m.m41-cx)*scale,
+            cy+(m.m12*x+m.m22*y+m.m32*z+m.m42-cy)*scale];
+  };
+  const top=polygon.map(([x,y])=>project(x,y,0));
+  const bottom=polygon.map(([x,y])=>project(x,y,-thickness));
+  // The mapped winding reverses when the textured face turns away.
+  const facing=m.m31*(cx-m.m41)+m.m32*(cy-m.m42)+m.m33*(900-m.m43);
+  const outline=facing<0?bottom:top;
+  ctx.beginPath();
+  for(const [u,v] of outline)ctx.lineTo(u,v);
+  ctx.closePath();
+  if(facing<0){
+    const [x,y]=bottom[0];
+    const frost=ctx.createLinearGradient(x-20,y-25,x+36,y+42);
+    frost.addColorStop(0,colors.light);
+    frost.addColorStop(.4,colors.mid);
+    frost.addColorStop(.48,colors.reflection);
+    frost.addColorStop(1,colors.shadow);
+    ctx.fillStyle=frost;
+    ctx.fill();
+  }else if(texture){
+    // Sample the projected axes at the centre of this small face.
+    const [x,y]=project(px,py,0),[u,v]=project(px+1,py,0),[s,t]=project(px,py+1,0);
+    ctx.save();
+    ctx.clip();
+    ctx.transform(u-x,v-y,s-x,t-y,x,y);
+    ctx.drawImage(texture,-px,-py,width,height);
+    ctx.restore();
+  }else{ctx.fillStyle=colors.face;ctx.fill();}
+  const highlights=new Path2D();
+  for(let i=0;i<top.length;i++){
+    const j=(i+1)%top.length;
+    const [x,y]=top[i],[u,v]=top[j],[bx,by]=bottom[i];
+    const dx=u-x,dy=v-y;
+    if(dx*(by-y)-dy*(bx-x)>=0)continue;
+    const length=Math.hypot(dx,dy);
+    const glint=(dx-dy)/length;
+    const side=ctx.createLinearGradient(x,y,bx,by);
+    side.addColorStop(0,colors.highlight);
+    side.addColorStop(.19,glint>.2?colors.light:colors.mid);
+    side.addColorStop(.87,glint>.9?colors.mid:glint>-.6?colors.shadow:colors.deep);
+    side.addColorStop(1,colors.reflection);
+    ctx.fillStyle=side;
+    // Overlap adjacent facets by a fraction of a pixel to hide antialiasing gaps.
+    const ox=.45*dx/length,oy=.45*dy/length;
+    ctx.beginPath();
+    ctx.moveTo(x-ox,y-oy);ctx.lineTo(u+ox,v+oy);
+    ctx.lineTo(bottom[j][0]+ox,bottom[j][1]+oy);ctx.lineTo(bx-ox,by-oy);ctx.closePath();
+    ctx.fill();
+    highlights.moveTo(x,y);highlights.lineTo(u,v);
+  }
+  ctx.lineWidth=1.25;ctx.strokeStyle=colors.highlight;ctx.stroke(highlights);
+}
+function scatterShards(card,rect,{center,pieces,texture}){
+  const grid=$('#tasks');
+  const bounds=grid.getBoundingClientRect();
+  if(rect.bottom<=Math.max(0,bounds.top) || rect.top>=Math.min(innerHeight,bounds.bottom))return;
+  const canvas=document.createElement('canvas');
+  canvas.className='task-shards';
+  canvas.setAttribute('aria-hidden','true');
+  const ctx=canvas.getContext('2d',{willReadFrequently:true});
+  if(!ctx)return;
+  const {width,height}=rect;
+  const ratio=Math.min(2,devicePixelRatio);
+  const left=Math.max(-rect.left,-width),top=Math.max(-rect.top,-height-120);
+  const w=Math.min(innerWidth-rect.left,width*2)-left,h=Math.min(innerHeight-rect.top,height*2+120)-top;
+  canvas.width=Math.ceil(w*ratio);canvas.height=Math.ceil(h*ratio);
+  Object.assign(canvas.style,{left:rect.left+left+'px',top:rect.top+top+'px',width:w+'px',height:h+'px'});
+  ctx.scale(ratio,ratio);
+  ctx.translate(-left,-top);
+  const colors=shardColors(card);
+  const visibleFraction=.6;
+  const thickness=Math.min(16,Math.max(9,Math.min(width,height)*.11));
+  const flights=pieces.map(points=>{
+    const polygon=points.map(([x,y])=>[x*width/100,y*height/100]);
+    const x=points.reduce((sum,p)=>sum+p[0],0)/points.length;
+    const y=points.reduce((sum,p)=>sum+p[1],0)/points.length;
+    const px=x*width/100,py=y*height/100;
+    const side=Math.min(1,Math.max(0,(Math.abs(x-center[0])-15)/30));
+    const speed=1-.65*side;
+    const drift=()=>Math.random()*36-18;
+    const dx=x-center[0]+drift(),dy=y-center[1]+drift();
+    const depth=610+Math.random()*120;
+    const tiltX=drift()*4,tiltY=drift()*4,spin=drift()*2;
+    const roll=Math.random()<.35?(Math.random()<.5?-1:1)*(270+Math.random()*120):0;
+    const duration=(850+Math.random()*400)*visibleFraction;
+    return {velocity:depth*speed/duration,draw(elapsed){
+      const progress=Math.min(1,elapsed/duration);
+      if(progress===1)return;
+      const t=progress*visibleFraction*speed;
+      const matrix=new DOMMatrix()
+        .translateSelf(px+dx*t,py+dy*t,depth*t-thickness/2)
+        .rotateAxisAngleSelf(1,0,0,tiltX*t).rotateAxisAngleSelf(0,1,0,tiltY*t)
+        .rotateAxisAngleSelf(0,0,1,spin*t).rotateAxisAngleSelf(px-width/2,py-height/2,0,roll*progress)
+        .translateSelf(-px,-py,thickness/2);
+      ctx.globalAlpha=Math.min(1,(1-progress)/.72);
+      drawIce(ctx,polygon,matrix,width,height,thickness,px,py,texture,colors);
+    }};
+  });
+  flights.sort((a,b)=>a.velocity-b.velocity);
+  document.body.append(canvas);
+  let start;
+  function frame(now){
+    start??=now;
+    const elapsed=now-start;
+    if(elapsed>=1250*visibleFraction || reducedMotion.matches){canvas.remove();return;}
+    ctx.clearRect(left,top,w,h);
+    for(const flight of flights)flight.draw(elapsed);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
 function scatterTask(id,kind='complete'){
   const card=taskCard(id);if(!card)return;
-  if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+  if(reducedMotion.matches)return;
   const rect=card.getBoundingClientRect();
+  const fracture=kind==='complete' && pendingCompletions.get(id)?.fracture;
+  if(fracture)return scatterShards(card,rect,fracture);
   const dark=document.documentElement.dataset.theme==='dark';
   const color=kind==='complete'?(dark?'#73d6a3':'#35a875'):(dark?'#a9adb5':'#9299a4');
   const direction=kind==='complete'?-1:1;
@@ -499,6 +798,7 @@ function toggleCompletion(task,subtaskId=null){
   if(existing){if(!existing.saving){cancelCompletion(task.id);toast('Завершение отменено');}return;}
   closeToast();
   const pending={saving:false,timer:null,subtaskId,fill:animationSelect.value==='fill',
+    shatter:breakupSelect.value==='shards',
     startedAt:performance.now(),duration:completionSeconds*1000};
   if(pending.fill && taskCard(task.id)?.contains(tipOwner))hideTaskTip();
   pendingCompletions.set(task.id,pending);
@@ -2565,6 +2865,7 @@ $('#tag-form').onsubmit=async event=>{
 let cleanupAction=null, cleanupTimer=null, cleanupReadyAt=0, cleanupBusy=false;
 const settingsDialog=$('#settings-dialog');
 const animationSelect=$('#completion-animation');
+const breakupSelect=$('#card-breakup');
 let completionSeconds,undoSeconds;
 const preferences=new Map();
 function bindPreference(key,control,apply,read=()=>control.value){
@@ -2582,10 +2883,11 @@ function bindSelect(key,select,onSelect){
   bindPreference(key,select,value=>{
     select.value=value;
     if(select.selectedIndex<0)select.selectedIndex=0;
-    onSelect(select.value);
+    onSelect?.(select.value);
   });
 }
 bindSelect('tasks-palette',$('#deadline-palette'),value=>document.body.dataset.palette=value);
+bindSelect('tasks-card-breakup',breakupSelect);
 bindSelect('tasks-completion-animation',animationSelect,value=>{
   for(const card of document.querySelectorAll('#tasks > .task:not(.closed,.completion-pending)')){
     card.classList.toggle('fill-mode',value==='fill');

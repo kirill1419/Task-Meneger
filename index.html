@@ -176,6 +176,14 @@
               <option value="fill"><span class="completion-sample filled" aria-hidden="true"></span>Зелёная заливка</option>
             </select>
           </div>
+          <div class="setting-row">
+            <label for="card-breakup">Распад карточки</label>
+            <select id="card-breakup">
+              <button type="button"><selectedcontent></selectedcontent></button>
+              <option value="pixels"><svg class="breakup-sample" viewBox="0 0 37 16" aria-hidden="true"><path d="M2 3h4v4H2zm0 6h4v4H2zm6-6h4v4H8zm0 6h4v4H8zm6-7h4v4h-4zm0 6h4v4h-4zm6-3h4v4h-4zm6-4h3v3h-3zm-3 10h3v3h-3zm8-4h3v3h-3z"/></svg>Пиксели</option>
+              <option value="shards"><svg class="breakup-sample" viewBox="0 0 37 16" aria-hidden="true"><path d="M2 2h10l4 5L2 12zm0 12 13-5-3 5zm12-12h11l-7 5zm0 12 4-5 7 5zm6-6 7-5-1 9zm10-7 5 1-5 4zm0 8 5 4-5 2z"/></svg>Раскалывание</option>
+            </select>
+          </div>
         </div>
       </div>
     </section>
@@ -233,6 +241,19 @@
 <dialog id="delete-task-dialog" aria-labelledby="delete-task-title" aria-describedby="delete-task-description"><div class="dialog-heading"><h2 id="delete-task-title">Удалить задачу?</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><p id="delete-task-description"><span></span> Время на отмену — <span data-undo-time></span> сек.</p><p id="delete-task-error" class="form-error" role="alert"></p><div class="dialog-actions"><button type="button" class="secondary" data-close>Отмена</button><button type="button" class="primary cleanup-confirm" id="confirm-delete-task">Удалить</button></div></dialog>
 <dialog id="about-dialog" aria-labelledby="about-title"><div class="dialog-heading"><h2 id="about-title">О программе</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div><div class="about-content"><p>Локальный менеджер задач для планирования дел, контроля сроков и отслеживания выполнения. Задачи и теги сохраняются на вашем компьютере в JSON-файле.</p><section class="release-notes" aria-label="История обновлений" tabindex="0">
 <details open>
+<summary><h3>v2.1.2 - «Раскол» <span>- 29 дек. 2026</span></h3></summary>
+<h4>Новая настройка «Распад карточки»</h4>
+<ul>
+<li>Откройте «Настройки» → «Оформление» и выберите, как исчезает карточка выполненной задачи. По умолчанию остаются «Пиксели». Чтобы попробовать новый эффект, выберите «Раскалывание».</li>
+<li>Оба варианта работают с классической анимацией завершения и зелёной заливкой. Браузер запоминает ваш выбор.</li>
+</ul>
+<h4>Анимация «Раскалывание»</h4>
+<ul>
+<li>Карточка трескается, как лёд. За три коротких рывка с паузами ломаные трещины проходят от краёв к центру. Каждый раз рисунок получается новым.</li>
+<li>Карточка разлетается на осколки разной формы и размера. Они летят навстречу вам и вращаются. На поворотах видны чуть более тёмные боковые грани и блики на кромках.</li>
+</ul>
+</details>
+<details>
 <summary><h3>v2.1.1 - «Время настроить» <span>- 26 дек. 2026</span></h3></summary>
 <h4>Настройки и тема</h4>
 <ul>
